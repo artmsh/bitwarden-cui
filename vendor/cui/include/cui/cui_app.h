@@ -52,6 +52,7 @@ typedef struct cui_app_desc {
     cui_theme_mode theme;
     cui_accent accent;
     bool follow_system_theme;   /* use the OS light/dark setting where available */
+    cui_allocator allocator;    /* bitwarden-cui patch: passed to the UI context (cui_ctx_desc.allocator) */
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);

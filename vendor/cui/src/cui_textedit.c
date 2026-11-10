@@ -154,6 +154,7 @@ static int cui__word_right(const char *s, int len, int pos) {
 /* kind: 1 insert, 2 delete, 3 other. Consecutive edits of the same kind at
  * the caret within a short time merge into one undo step. */
 static void cui__undo_push_kind(cui_ctx *ui, cui_edit_state *e, const char *buf, int kind) {
+    if (e->no_history) return;   /* bitwarden-cui patch */
     if (ui->time - e->last_edit < 1.0 && e->undo_pos > 0 && e->undo_pos == e->undo_count && kind == e->last_kind &&
         kind != 3 && e->cursor == e->last_cursor) {
         e->last_edit = ui->time;
@@ -182,6 +183,7 @@ static void cui__undo_push(cui_ctx *ui, cui_edit_state *e, const char *buf) { cu
 /* One step back (or forward with redo) in the history; false when there is
  * none. The caret lands where it was before the edit that is undone. */
 bool cui__edit_undo_step(cui_ctx *ui, cui_edit_state *e, char *buf, size_t cap, bool redo) {
+    if (e->no_history) return false;   /* bitwarden-cui patch */
     if (!redo) {
         if (e->undo_pos == e->undo_count) { cui__undo_push(ui, e, buf); e->undo_pos--; e->last_edit = 0; }
         if (e->undo_pos <= 0) return false;
@@ -583,6 +585,14 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         e->preferred_x = -1;
         cui__state_set_dtor(ui, id, cui__edit_dtor);
         if (o->autofocus) ui->focus = id;
+    }
+    /* bitwarden-cui patch: a field declared as a password never keeps undo
+     * snapshots, whether or not its eye button currently reveals the text
+     * (the reveal toggles show_password, not o->password). */
+    if (o->password && !e->no_history) {
+        for (int i = 0; i < e->undo_count; i++) { cui__free(ui, e->undo[i]); e->undo[i] = NULL; }
+        e->undo_count = e->undo_pos = 0;
+        e->no_history = true;
     }
     cui_id area_id = id ^ 0xED17u;
     if (ui->tf_select_all == id && ui->focus == id) {

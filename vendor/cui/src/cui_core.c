@@ -23,6 +23,11 @@ void *cui__realloc(cui_ctx *ui, void *p, size_t size) {
 }
 void cui__free(cui_ctx *ui, void *p) { if (p) ui->alloc.free(p, ui->alloc.user); }
 
+/* bitwarden-cui patch: a memset reached through a volatile pointer, so the
+ * compiler cannot prove the stores dead and drop them. */
+static void *(*const volatile cui__memset_v)(void *, int, size_t) = memset;
+void cui__secure_zero(void *p, size_t n) { if (p && n) cui__memset_v(p, 0, n); }
+
 /* Frame arena: a main block that grows between frames, plus overflow blocks
  * for the current frame so pointers handed out stay valid. */
 void *cui__frame_alloc(cui_ctx *ui, size_t size) {
@@ -81,6 +86,9 @@ static void cui__trim_buffers(cui_ctx *ui) {
 
 static void cui__frame_arena_reset(cui_ctx *ui) {
     size_t demand = ui->arena_used;
+    /* bitwarden-cui patch: the previous frame's strings (labels, field
+     * contents, password fields included) do not outlive the frame */
+    cui__secure_zero(ui->arena, demand < ui->arena_cap ? demand : ui->arena_cap);
     while (ui->arena_overflow) {
         struct cui_arena_block *n = ui->arena_overflow->next;
         cui__free(ui, ui->arena_overflow);
@@ -828,7 +836,7 @@ void cui_end_frame(cui_ctx *ui) {
     ui->scroll_dx = ui->scroll_dy = 0;
     memset(ui->kpressed, 0, sizeof ui->kpressed);
     ui->text_in_len = 0;
-    ui->text_in[0] = 0;
+    cui__secure_zero(ui->text_in, sizeof ui->text_in);   /* bitwarden-cui patch: typed characters */
     ui->input_this_frame = false;
     ui->drop_count = 0;
     ui->drop_used = 0;

@@ -74,6 +74,8 @@ static inline bool cui__color_set(cui_color c) { return c.a != 0 || cui__is_toke
 
 /* ---- memory ---- */
 void *cui__alloc(cui_ctx *ui, size_t size);
+/* bitwarden-cui patch: memset that the optimizer cannot drop */
+void cui__secure_zero(void *p, size_t n);
 size_t cui__inflate(const void *src, size_t src_len, void *dst, size_t dst_cap);  /* raw DEFLATE */
 void *cui__realloc(cui_ctx *ui, void *p, size_t size);
 void cui__free(cui_ctx *ui, void *p);
@@ -708,6 +710,7 @@ typedef struct cui_edit_state {
     bool had_focus;
     bool init;
     bool show_password;
+    bool no_history;           /* bitwarden-cui patch: password fields keep no undo copies */
 } cui_edit_state;
 void cui__edit_attach(cui_ctx *ui, cui_id id, cui_edit_state *e);   /* once per state: the history is freed with it */
 /* Snapshot before an edit. kind: 1 insert, 2 delete, 3 other; edits of the

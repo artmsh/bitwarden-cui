@@ -48,6 +48,7 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     memset(&cd, 0, sizeof cd);
     cd.theme = mode;
     cd.accent = d->accent;
+    cd.allocator = d->allocator;   /* bitwarden-cui patch */
     app->ui = cui_create(&cd);
     if (!app->ui) { free(app); return NULL; }
     if (!cui__plat_init(app)) {
@@ -111,6 +112,7 @@ void cui_app_destroy(cui_app *app) {
     if (app->sw) cui_sw_destroy(app->sw);
     free(app->sw_pixels);
     cui_destroy(app->ui);
+    if (app->clipboard) cui__secure_zero(app->clipboard, strlen(app->clipboard));   /* bitwarden-cui patch */
     free(app->clipboard);
     free(app);
 }
@@ -147,6 +149,7 @@ static void cui__app_set_clip(void *user, const char *utf8) { cui__app_set_clipb
 static const char *cui__app_get_clip(void *user) { cui_app *app = user; return app->clipboard; }
 
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
+    if (app->clipboard) cui__secure_zero(app->clipboard, strlen(app->clipboard));   /* bitwarden-cui patch */
     free(app->clipboard);
     app->clipboard = NULL;
     if (!utf8) return;
