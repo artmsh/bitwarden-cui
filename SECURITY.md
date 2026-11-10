@@ -60,7 +60,7 @@ Three tests cover this:
 
 - **`src/trust.zig` unit tests** evaluate a captured public chain at a fixed time. The chain must be accepted for its host and rejected for another host and after it expires.
 - **`tests/tls-trust.sh`** runs real handshakes over TLS 1.3 and TLS 1.2 against local servers with untrusted certificates.
-- **`tests/trust-settings.sh`** adds a throwaway CA to the login keychain, first as a trusted root and then marked *Never Trust*, and logs in to a local server whose certificate that CA signed. The first login must reach the server and the second must be refused. Each trust-settings change asks for your password, so the script is run by hand and is not part of the automated runs; its checks were tested against the current build and an always-trusting build with the keychain steps stubbed out, but the script has not yet run against a real keychain.
+- **`tests/trust-settings.sh`** adds a throwaway CA to the login keychain, first as a trusted root and then marked *Never Trust*, and logs in to a local server whose certificate that CA signed. The first login must reach the server and the second must be refused. Each trust-settings change asks for your password, so the script is run by hand and is not part of the automated runs. It passed on macOS 27.0.1; the *Never Trust* login was refused with macOS's reason, "User or administrator set … certificate as distrusted". With the keychain steps stubbed out, its checks also fail an always-trusting build and a run where the CA is missing from the keychain.
 
 Zig's TLS 1.2 client offers no ECDSA cipher suites, so a server limited to TLS 1.2 with an ECDSA certificate cannot be reached.
 
