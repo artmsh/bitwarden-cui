@@ -76,6 +76,13 @@ fn wRemap(ctx: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, r
 }
 
 fn wFree(_: *anyopaque, memory: []u8, alignment: Alignment, ret_addr: usize) void {
+    // a block freed with another length than it has would go to the wrong
+    // side (free() on a mapping, or munmap of the wrong range): stop instead
+    if (memory.len >= big) {
+        std.debug.assert(std.c.malloc_size(memory.ptr) == 0);
+    } else {
+        std.debug.assert(std.c.malloc_size(memory.ptr) >= memory.len);
+    }
     zero(memory);
     if (memory.len >= big) return pages.rawFree(memory, alignment, ret_addr);
     backing.vtable.free(backing.ptr, memory, alignment, ret_addr);
