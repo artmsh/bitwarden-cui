@@ -181,7 +181,7 @@ pub const Session = struct {
         const email = try normalizedEmail(&email_buf, email_in);
 
         const pre = try api.prelogin(&self.http, &env, email);
-        var master_key = try crypto.deriveMasterKey(gpa, self.io, password, email, pre.kdf);
+        var master_key = try crypto.deriveMasterKey(self.io, password, email, pre.kdf);
         defer secure.zero(&master_key);
         var hash = crypto.masterPasswordHash(&master_key, password);
         defer secure.zero(&hash);
@@ -246,7 +246,7 @@ pub const Session = struct {
         var email_buf: [256]u8 = undefined;
         const email = try normalizedEmail(&email_buf, email_in);
         const pre = try api.prelogin(&self.http, &env, email);
-        var mk = try crypto.deriveMasterKey(gpa, self.io, password, email, pre.kdf);
+        var mk = try crypto.deriveMasterKey(self.io, password, email, pre.kdf);
         defer secure.zero(&mk);
         var hash = crypto.masterPasswordHash(&mk, password);
         defer secure.zero(&hash);
@@ -260,7 +260,7 @@ pub const Session = struct {
     pub fn unlock(self: *Session, password: []const u8) !void {
         const gpa = self.gpa;
         const acct = self.account orelse return error.NoAccount;
-        var master_key = try crypto.deriveMasterKey(gpa, self.io, password, acct.email, acct.kdf);
+        var master_key = try crypto.deriveMasterKey(self.io, password, acct.email, acct.kdf);
         defer secure.zero(&master_key);
         var user_key = crypto.unwrapUserKey(gpa, &master_key, acct.protected_user_key) catch |e| switch (e) {
             error.MacMismatch, error.BadPadding => return error.WrongPassword,
@@ -281,7 +281,7 @@ pub const Session = struct {
     /// user key. Changes nothing.
     pub fn verifyPassword(self: *Session, password: []const u8) !bool {
         const acct = self.account orelse return error.NoAccount;
-        var master_key = try crypto.deriveMasterKey(self.gpa, self.io, password, acct.email, acct.kdf);
+        var master_key = try crypto.deriveMasterKey(self.io, password, acct.email, acct.kdf);
         defer secure.zero(&master_key);
         var k = crypto.unwrapUserKey(self.gpa, &master_key, acct.protected_user_key) catch |e| switch (e) {
             error.MacMismatch, error.BadPadding => return false,

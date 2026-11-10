@@ -23,6 +23,12 @@ const vault = core.vault;
 const edit = core.edit;
 const jsonx = core.jsonx;
 
+/// The server's message, or macOS's reason for rejecting its certificate.
+fn detail(e: anyerror) []const u8 {
+    if (e == error.CertificateNotTrusted) return core.trust.lastFailure();
+    return core.session.Session.lastError();
+}
+
 fn fail(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("bwcui: " ++ fmt ++ "\n", args);
     std.process.exit(1);
@@ -93,10 +99,10 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         if (code) |c| tf = .{ .provider = @enumFromInt(method), .token = c, .remember = false };
-        const r = s.login(args[2], args[3], pw, tf) catch |e| fail("login failed: {t}", .{e});
+        const r = s.login(args[2], args[3], pw, tf) catch |e| fail("login failed: {t} {s}", .{ e, detail(e) });
         switch (r) {
             .ok => {
-                s.sync() catch |e| fail("logged in, but sync failed: {t} {s}", .{ e, core.session.Session.lastError() });
+                s.sync() catch |e| fail("logged in, but sync failed: {t} {s}", .{ e, detail(e) });
                 const v = s.vault.?;
                 try out.print("logged in as {s}: {d} items, {d} folders, {d} organizations\n", .{ v.email, v.ciphers.len, v.folders.len, v.orgs.len });
             },
@@ -159,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
     const pw = password orelse fail("set BWCUI_PASSWORD", .{});
     s.unlock(pw) catch |e| fail("unlock failed: {t}", .{e});
     if (s.vault == null or !std.mem.eql(u8, cmd, "dump-cached")) {
-        s.sync() catch |e| fail("sync failed: {t} {s}", .{ e, core.session.Session.lastError() });
+        s.sync() catch |e| fail("sync failed: {t} {s}", .{ e, detail(e) });
     }
     const v = &s.vault.?;
 
@@ -189,23 +195,23 @@ pub fn main(init: std.process.Init) !void {
             const org = jsonx.strNonEmpty(parsed, "organizationId");
             var cols: std.ArrayList([]const u8) = .empty;
             for (jsonx.array(parsed, "collectionIds")) |cv| if (cv == .string) try cols.append(da.allocator(), cv.string);
-            const id = s.createCipher(&d, org, cols.items) catch |e| fail("create failed: {t} {s}", .{ e, core.session.Session.lastError() });
+            const id = s.createCipher(&d, org, cols.items) catch |e| fail("create failed: {t} {s}", .{ e, detail(e) });
             defer gpa.free(id);
             try out.print("{s}\n", .{id});
         } else {
             if (args.len < 3) fail("usage: bwcui edit <id>", .{});
-            s.updateCipher(args[2], &d) catch |e| fail("edit failed: {t} {s}", .{ e, core.session.Session.lastError() });
+            s.updateCipher(args[2], &d) catch |e| fail("edit failed: {t} {s}", .{ e, detail(e) });
         }
     } else if (std.mem.eql(u8, cmd, "delete")) {
         if (args.len < 3) fail("usage: bwcui delete <id> [--permanent]", .{});
         const perm = args.len > 3 and std.mem.eql(u8, args[3], "--permanent");
-        s.deleteCipher(args[2], perm) catch |e| fail("delete failed: {t} {s}", .{ e, core.session.Session.lastError() });
+        s.deleteCipher(args[2], perm) catch |e| fail("delete failed: {t} {s}", .{ e, detail(e) });
     } else if (std.mem.eql(u8, cmd, "restore")) {
         if (args.len < 3) fail("usage: bwcui restore <id>", .{});
-        s.restoreCipher(args[2]) catch |e| fail("restore failed: {t} {s}", .{ e, core.session.Session.lastError() });
+        s.restoreCipher(args[2]) catch |e| fail("restore failed: {t} {s}", .{ e, detail(e) });
     } else if (std.mem.eql(u8, cmd, "folder-create")) {
         if (args.len < 3) fail("usage: bwcui folder-create <name>", .{});
-        s.createFolder(args[2]) catch |e| fail("folder create failed: {t} {s}", .{ e, core.session.Session.lastError() });
+        s.createFolder(args[2]) catch |e| fail("folder create failed: {t} {s}", .{ e, detail(e) });
     } else {
         fail("unknown command {s}", .{cmd});
     }

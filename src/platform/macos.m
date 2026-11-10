@@ -3,6 +3,7 @@
 #import <Carbon/Carbon.h>
 #import <CoreText/CoreText.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -29,6 +30,10 @@ static _Atomic uint32_t g_events;
 - (void)screenLocked:(NSNotification *)n { (void)n; [self note:BWP_EV_SCREEN_LOCKED]; }
 - (void)sessionResigned:(NSNotification *)n { (void)n; [self note:BWP_EV_SESSION_RESIGNED]; }
 - (void)resignedKey:(NSNotification *)n { (void)n; bwp_secure_input(false); }
+/* Quit (Cmd-Q, the Dock, a quit Apple event at logout) goes through
+ * -[NSApplication terminate:], which exits without returning to the app's
+ * own shutdown: clear a copied secret here. */
+- (void)willTerminate:(NSNotification *)n { (void)n; bwp_shutdown(); }
 - (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)s {
     (void)s;
     return g_window;
@@ -49,6 +54,17 @@ void bwp_init(void *nswindow) {
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:g_window];
     [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSApplicationDidResignActiveNotification object:nil];
+    [nc addObserver:g_observer selector:@selector(willTerminate:) name:NSApplicationWillTerminateNotification object:nil];
+    /* SIGTERM, SIGINT and SIGHUP take the same way out instead of killing
+     * the process with a secret still on the pasteboard. */
+    static dispatch_source_t sigs[3];
+    const int nums[3] = { SIGTERM, SIGINT, SIGHUP };
+    for (int i = 0; i < 3; i++) {
+        signal(nums[i], SIG_IGN);
+        sigs[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)nums[i], 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(sigs[i], ^{ [NSApp terminate:nil]; });
+        dispatch_resume(sigs[i]);
+    }
 }
 
 uint32_t bwp_take_events(void) { return atomic_exchange(&g_events, 0); }

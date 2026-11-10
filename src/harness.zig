@@ -173,7 +173,7 @@ pub fn main(init: std.process.Init) !void {
     io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) {
-        std.debug.print("usage: bwcui-harness shots|memscan <out-dir> < password\n", .{});
+        std.debug.print("usage: bwcui-harness shots|rw|memscan|autolock|login-error <out-dir> < password\n", .{});
         std.process.exit(2);
     }
     out_dir = args[2];
@@ -275,6 +275,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (std.mem.eql(u8, mode, "rw")) return readWrite(&pw);
     if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
+    if (std.mem.eql(u8, mode, "login-error")) return loginError(&pw, env.get("HARNESS_SERVER") orelse fail("HARNESS_SERVER"));
 
     if (std.mem.eql(u8, mode, "memscan")) {
         var failures: u32 = 0;
@@ -549,7 +550,7 @@ noinline fn deriveTransient(held: *Held, pw: *const Masked, ses: *core.session.S
         var plain: [256]u8 = undefined;
         defer secure.zero(&plain);
         for (0..pw.len) |i| plain[i] = pw.masked[i] ^ pw.mask[i];
-        var mk = core.crypto.deriveMasterKey(gpa, io, plain[0..pw.len], acct.email, acct.kdf) catch return;
+        var mk = core.crypto.deriveMasterKey(io, plain[0..pw.len], acct.email, acct.kdf) catch return;
         defer secure.zero(&mk);
         var st = core.crypto.stretchMasterKey(&mk);
         defer st.wipe();
@@ -567,6 +568,26 @@ noinline fn deriveTransient(held: *Held, pw: *const Masked, ses: *core.session.S
         held.add(d[d.len -| 64..], "RSA private exponent (tail)", false);
     };
     secure.scrubStack(1024 * 1024);
+}
+
+/// The login screen, typed into as a person would, against `server`; prints
+/// the message the window shows (tests/tls-trust.sh: an untrusted server
+/// certificate must surface macOS's reason).
+fn loginError(pw: *const Masked, server: []const u8) void {
+    if (app.screen != .login) return fail("login screen (BWCUI_HOME must hold no account)");
+    app.login.choice = 2; // "Self-hosted": the server address field
+    frames(3);
+    click("login.url");
+    typeText(server);
+    click("login.email");
+    typeText("nobody@example.invalid");
+    click("login.password");
+    pw.typeIn();
+    click("login.submit");
+    if (!waitIdle(30)) return fail("login");
+    const msg = std.mem.sliceTo(&app.login.err.buf, 0);
+    std.debug.print("harness: login screen says: {s}\n", .{msg});
+    shot("login-error.png");
 }
 
 fn bootMs() i64 {

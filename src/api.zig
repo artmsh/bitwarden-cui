@@ -6,6 +6,9 @@ const std = @import("std");
 const secure = @import("secure.zig");
 const crypto = @import("crypto.zig");
 const jsonx = @import("jsonx.zig");
+const trust = @import("trust.zig");
+/// std's client, patched so that macOS judges server certificates.
+const HttpClient = @import("zigstd").HttpClient;
 
 pub const client_version = "2026.10.0";
 /// Bitwarden device type 7 = macOS desktop.
@@ -13,6 +16,8 @@ pub const device_type = "7";
 
 pub const Error = error{
     Network,
+    /// macOS did not trust the server's certificate (trust.lastFailure()).
+    CertificateNotTrusted,
     Http,
     BadResponse,
     Unauthorized,
@@ -57,11 +62,15 @@ pub const Response = struct {
 };
 
 pub const Http = struct {
-    client: std.http.Client,
+    client: HttpClient,
     gpa: std.mem.Allocator,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Http {
-        return .{ .client = .{ .allocator = gpa, .io = io }, .gpa = gpa };
+        return .{ .client = newClient(gpa, io), .gpa = gpa };
+    }
+
+    fn newClient(gpa: std.mem.Allocator, io: std.Io) HttpClient {
+        return .{ .allocator = gpa, .io = io, .verify_chain = trust.verify };
     }
 
     pub fn deinit(self: *Http) void {
@@ -74,7 +83,7 @@ pub const Http = struct {
     pub fn reset(self: *Http) void {
         const io = self.client.io;
         self.client.deinit();
-        self.client = .{ .allocator = self.gpa, .io = io };
+        self.client = newClient(self.gpa, io);
     }
 
     pub fn send(
@@ -93,7 +102,7 @@ pub const Http = struct {
         }
         var auth_buf: [4096]u8 = undefined;
         defer secure.zero(&auth_buf);
-        const auth: std.http.Client.Request.Headers.Value = if (bearer) |t|
+        const auth: HttpClient.Request.Headers.Value = if (bearer) |t|
             .{ .override = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{t}) catch return error.BadResponse }
         else
             .omit;
@@ -112,6 +121,7 @@ pub const Http = struct {
             headers_buf[nh] = h;
             nh += 1;
         }
+        trust.clear();
         const res = self.client.fetch(.{
             .location = .{ .url = url },
             .method = method,
@@ -124,7 +134,7 @@ pub const Http = struct {
             },
             .extra_headers = headers_buf[0..nh],
             .response_writer = &aw.writer,
-        }) catch return error.Network;
+        }) catch return if (trust.wasRejected()) error.CertificateNotTrusted else error.Network;
         const out = aw.toOwnedSlice() catch return error.OutOfMemory;
         return .{ .status = @intFromEnum(res.status), .body = out };
     }

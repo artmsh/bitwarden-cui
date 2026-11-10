@@ -314,7 +314,8 @@ pub const Worker = struct {
                 r.setMessage("Your session has expired. Log in again.", .{});
             },
             error.ConnectionRefused, error.NetworkUnreachable, error.HostUnreachable, error.UnknownHostName, error.ConnectionTimedOut, error.ConnectionResetByPeer, error.TemporaryNameServerFailure, error.NameServerFailure => r.setMessage("Cannot reach the server ({t}).", .{e}),
-            error.TlsInitializationFailed, error.CertificateBundleLoadFailure => r.setMessage("Secure connection failed ({t}).", .{e}),
+            error.CertificateNotTrusted => r.setMessage("Secure connection failed: {s}", .{core.trust.lastFailure()}),
+            error.TlsInitializationFailed => r.setMessage("Secure connection failed ({t}).", .{e}),
             error.UnsupportedEmail => r.setMessage("This email address is not supported.", .{}),
             error.CannotDecryptUserKey, error.NoUserKey => r.setMessage("The account key could not be decrypted.", .{}),
             else => {

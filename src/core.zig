@@ -11,6 +11,7 @@ pub const edit = @import("edit.zig");
 pub const store = @import("store.zig");
 pub const session = @import("session.zig");
 pub const twofactor = @import("twofactor.zig");
+pub const trust = @import("trust.zig");
 
 test {
     _ = secure;
@@ -25,5 +26,6 @@ test {
     _ = store;
     _ = session;
     _ = twofactor;
+    _ = trust;
 }
 

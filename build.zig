@@ -73,6 +73,13 @@ pub fn build(b: *std.Build) void {
     tc.addSystemIncludePath(.{ .cwd_relative = sdk_include });
     const c_mod = tc.createModule();
 
+    // ---- Zig 0.17.1's HTTP/TLS clients, patched: macOS judges certificates ----
+    const zigstd_mod = b.createModule(.{
+        .root_source_file = b.path("vendor/zigstd/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     // ---- core: crypto, protocol, vault model (no UI, no Cocoa) ----
     const core_mod = b.createModule(.{
         .root_source_file = b.path("src/core.zig"),
@@ -80,6 +87,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    addTrust(core_mod, b, zigstd_mod, sdk_include, sdk_frameworks, sdk_lib);
 
     // ---- platform shim (Objective-C: pasteboard, keychain, secure input) ----
     const shim_flags = [_][]const u8{ "-fobjc-arc", "-Wall", "-Wextra" };
@@ -173,6 +181,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    addTrust(test_mod, b, zigstd_mod, sdk_include, sdk_frameworks, sdk_lib);
+    test_mod.addImport("tls_fixtures", b.createModule(.{ .root_source_file = b.path("tests/fixtures/tls/fixtures.zig") }));
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run unit tests");
@@ -196,6 +206,17 @@ fn addSdk(m: *std.Build.Module, b: *std.Build, include: []const u8, frameworks: 
     // Zig 0.17 takes a sysroot only from the command line; the SDK's /usr/lib
     // re-exports (libobjc) are found through a library path instead.
     m.addLibraryPath(.{ .cwd_relative = lib });
+}
+
+/// Certificate trust for the HTTP client: the patched std clients plus the
+/// Security.framework bridge they call (src/platform/trust.c).
+fn addTrust(m: *std.Build.Module, b: *std.Build, zigstd: *std.Build.Module, include: []const u8, frameworks: []const u8, lib: []const u8) void {
+    m.addImport("zigstd", zigstd);
+    m.addCSourceFile(.{ .file = b.path("src/platform/trust.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra" } });
+    m.addIncludePath(b.path("src/platform"));
+    addSdk(m, b, include, frameworks, lib);
+    m.linkFramework("Security", .{});
+    m.linkFramework("CoreFoundation", .{});
 }
 
 fn linkFrameworks(m: *std.Build.Module) void {

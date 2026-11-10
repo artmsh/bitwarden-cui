@@ -9,9 +9,12 @@
 #include <stdint.h>
 
 /* After the CUI window exists: observers for sleep, screen lock and user
- * switch; the window becomes the anchor of browser sessions. */
+ * switch, and for quit and SIGTERM/SIGINT/SIGHUP (both run bwp_shutdown
+ * before the process exits); the window becomes the anchor of browser
+ * sessions. */
 void bwp_init(void *nswindow);
-/* Called once on quit: secure input off, pending clipboard clear runs now. */
+/* On quit: secure input off, a pending clipboard clear runs now. Safe to
+ * call more than once. */
 void bwp_shutdown(void);
 
 /* Pasteboard. Secrets are marked org.nspasteboard.ConcealedType (clipboard

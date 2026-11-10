@@ -2,7 +2,9 @@
 //!
 //! - `zero`: a wipe the optimizer cannot remove.
 //! - `allocator`: a Zig allocator that wipes every block on free and never
-//!   lets the C library move a block without wiping the old copy.
+//!   lets the C library move a block without wiping the old copy. Blocks of
+//!   1 MiB and more (the Argon2id work area, a sync's response and JSON)
+//!   come from mmap and are unmapped on free.
 //! - `cAllocWipe*`: the same policy with the C ABI CUI expects
 //!   (`cui_allocator`), so CUI's undo buffers, frame arena and component
 //!   state are wiped when released.
@@ -35,12 +37,28 @@ pub fn free(a: Allocator, buf: []const u8) void {
 }
 
 const backing = std.heap.c_allocator;
+const pages = std.heap.page_allocator;
+
+/// From this size on a block is mapped on its own. Wiping on free dirties
+/// every page of a freed block, and malloc may keep large freed blocks
+/// mapped for minutes (measured: the 64 MiB Argon2id area plus ~13 MiB of
+/// sync buffers, resident after unlock); unmapping returns them at once.
+/// A block never changes side: resizes across this size are refused, so the
+/// caller copies (and the old block is wiped and freed on its own side).
+const big = 1 << 20;
 
 fn wAlloc(_: *anyopaque, len: usize, alignment: Alignment, ret_addr: usize) ?[*]u8 {
+    if (len >= big) return pages.rawAlloc(len, alignment, ret_addr);
     return backing.vtable.alloc(backing.ptr, len, alignment, ret_addr);
 }
 
 fn wResize(_: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, ret_addr: usize) bool {
+    if ((memory.len >= big) != (new_len >= big)) return false;
+    if (memory.len >= big) {
+        // shrinking would unmap the tail before it could be wiped
+        if (new_len < memory.len) return false;
+        return pages.rawResize(memory, alignment, new_len, ret_addr);
+    }
     if (new_len < memory.len) {
         // the tail is about to be handed back to malloc: wipe it first
         if (!backing.vtable.resize(backing.ptr, memory, alignment, new_len, ret_addr)) return false;
@@ -59,6 +77,7 @@ fn wRemap(ctx: *anyopaque, memory: []u8, alignment: Alignment, new_len: usize, r
 
 fn wFree(_: *anyopaque, memory: []u8, alignment: Alignment, ret_addr: usize) void {
     zero(memory);
+    if (memory.len >= big) return pages.rawFree(memory, alignment, ret_addr);
     backing.vtable.free(backing.ptr, memory, alignment, ret_addr);
 }
 
@@ -69,6 +88,20 @@ pub const allocator: Allocator = .{
     .ptr = &dummy,
     .vtable = &.{ .alloc = wAlloc, .resize = wResize, .remap = wRemap, .free = wFree },
 };
+
+test "big blocks: mapped, never resized across the threshold, wiped and unmapped" {
+    const a = allocator;
+    const s = try a.alloc(u8, big + 5);
+    @memset(s, 0xAB);
+    try std.testing.expect(!a.resize(s, 10)); // would cross to malloc
+    try std.testing.expect(!a.resize(s, big + 1)); // shrinking a mapping: refused
+    a.free(s);
+    const t = try a.alloc(u8, 100);
+    try std.testing.expect(!a.resize(t, big)); // would cross to mmap
+    const u = try a.realloc(t, 2 * big); // copies across instead
+    try std.testing.expectEqual(@as(usize, 2 * big), u.len);
+    a.free(u);
+}
 
 // ---- C ABI (cui_allocator) ----
 

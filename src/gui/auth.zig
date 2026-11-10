@@ -156,12 +156,15 @@ pub fn loginScreen(app: *App, ui: x.Ui) void {
     _ = x.segmented(ui, "server", &servers, &l.choice);
     if (l.choice == 2) {
         _ = x.input(ui, "url", &l.url, x.o(c.cui_input_opts, .{ .placeholder = "https://vault.example.com", .icon = c.CUI_ICON_SERVER }));
+        x.mark(ui, "login.url");
     }
     var submit = false;
     if (x.input(ui, "email", &l.email, x.o(c.cui_input_opts, .{ .label = "Email address", .placeholder = "you@example.com", .icon = c.CUI_ICON_MAIL, .autofocus = l.email[0] == 0 })) & c.CUI_SUBMITTED != 0) submit = true;
+    x.mark(ui, "login.email");
     if (x.input(ui, "password", &l.password, x.o(c.cui_input_opts, .{ .label = "Master password", .password = true, .icon = c.CUI_ICON_LOCK, .autofocus = l.email[0] != 0 })) & c.CUI_SUBMITTED != 0) submit = true;
+    x.mark(ui, "login.password");
     if (l.err.get()) |e| x.alert(ui, "Login failed", e, c.CUI_TONE_DANGER);
-    if (x.button(ui, "Log in", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .full_width = true, .loading = busy, .size = c.CUI_SIZE_LG }))) submit = true;
+    if (x.hit(ui, "login.submit", x.button(ui, "Log in", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .full_width = true, .loading = busy, .size = c.CUI_SIZE_LG })))) submit = true;
     x.text(ui, "Your master password never leaves this Mac; the server receives a hash derived from it.", x.o(c.cui_text_opts, .{ .size = 11.5, .color = x.muted, .@"align" = c.CUI_TEXT_CENTER }));
 
     if (submit and !busy) startLogin(app, null);

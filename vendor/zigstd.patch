@@ -1,0 +1,281 @@
+--- zig-0.17.1/lib/std/crypto/tls/Client.zig
++++ vendor/zigstd/tls_client.zig
+@@ -1,7 +1,14 @@
+ const builtin = @import("builtin");
+ const native_endian = builtin.cpu.arch.endian();
+ 
+-const std = @import("../../std.zig");
++const std = @import("std");
++
++// bitwarden-cui patch: a copy of Zig 0.17.1's lib/std/crypto/tls/Client.zig, patched so that
++// the operating system judges server certificates (see vendor/zigstd/README.md).
++comptime {
++    if (!std.mem.eql(u8, builtin.zig_version_string, "0.17.1"))
++        @compileError("vendor/zigstd is patched from Zig 0.17.1's std; re-vendor it for Zig " ++ builtin.zig_version_string);
++}
+ const tls = std.crypto.tls;
+ const Client = @This();
+ const mem = std.mem;
+@@ -84,6 +91,9 @@
+ /// at least this amount.
+ pub const min_buffer_len = tls.max_ciphertext_record_len;
+ 
++/// bitwarden-cui patch: most certificates a server may send in one chain.
++const max_platform_chain = 16;
++
+ pub const Options = struct {
+     /// How to perform host verification of server certificates.
+     host: union(enum) {
+@@ -109,6 +119,11 @@
+             lock: *std.Io.RwLock,
+             bundle: *Certificate.Bundle,
+         },
++        /// bitwarden-cui patch: the platform decides whether the chain is
++        /// trusted for `host` (macOS: SecTrustEvaluateWithError with an SSL
++        /// policy). It gets every certificate the server sent, DER, in the
++        /// order sent (the server's own first), and builds the path itself.
++        platform: *const fn (chain: []const []const u8, host: []const u8) error{TlsCertificateNotVerified}!void,
+     },
+     write_buffer: []u8,
+     read_buffer: []u8,
+@@ -619,6 +634,41 @@
+                         const certs_size = hsd.decode(u24);
+                         const certs = try hsd.sub(certs_size);
+ 
++                        // bitwarden-cui patch: hand the whole chain to the
++                        // platform. The handshake signature is still checked
++                        // below against the first certificate's key.
++                        if (options.ca == .platform) {
++                            var ders: [max_platform_chain][]const u8 = undefined;
++                            var n: usize = 0;
++                            var chain_decoder = certs;
++                            while (!chain_decoder.eof()) {
++                                try chain_decoder.ensure(3);
++                                const cert_size = chain_decoder.decode(u24);
++                                const certd = try chain_decoder.sub(cert_size);
++                                if (tls_version == .tls_1_3) {
++                                    try chain_decoder.ensure(2);
++                                    const total_ext_size = chain_decoder.decode(u16);
++                                    _ = try chain_decoder.sub(total_ext_size);
++                                }
++                                if (n == 0) {
++                                    const leaf_cert: Certificate = .{
++                                        .buffer = certd.buf,
++                                        .index = @intCast(certd.idx),
++                                    };
++                                    const leaf = try leaf_cert.parse();
++                                    try main_cert_pub_key.init(leaf.pub_key_algo, leaf.pubKey());
++                                }
++                                if (n == ders.len) return error.TlsCertificateNotVerified;
++                                ders[n] = certd.rest();
++                                n += 1;
++                            }
++                            if (n == 0) return error.TlsCertificateNotVerified;
++                            try options.ca.platform(ders[0..n], host);
++                            handshake_state = .trust_chain_established;
++                            cert_buf_index += 1;
++                            break :cert;
++                        }
++
+                         var certs_decoder = certs;
+                         while (!certs_decoder.eof()) {
+                             try certs_decoder.ensure(3);
+@@ -652,6 +702,7 @@
+                             }
+ 
+                             switch (options.ca) {
++                                .platform => unreachable, // handled above (bitwarden-cui patch)
+                                 .no_verification => {
+                                     handshake_state = .trust_chain_established;
+                                     break :cert;
+--- zig-0.17.1/lib/std/http/Client.zig
++++ vendor/zigstd/http_client.zig
+@@ -8,7 +8,15 @@
+ 
+ const builtin = @import("builtin");
+ 
+-const std = @import("../std.zig");
++const std = @import("std");
++
++// bitwarden-cui patch: a copy of Zig 0.17.1's lib/std/http/Client.zig, patched so that
++// the operating system judges server certificates (see vendor/zigstd/README.md).
++comptime {
++    if (!std.mem.eql(u8, builtin.zig_version_string, "0.17.1"))
++        @compileError("vendor/zigstd is patched from Zig 0.17.1's std; re-vendor it for Zig " ++ builtin.zig_version_string);
++}
++const TlsClient = @import("tls_client.zig");
+ const Io = std.Io;
+ const testing = std.testing;
+ const http = std.http;
+@@ -27,20 +35,17 @@
+ /// Used for opening TCP connections.
+ io: Io,
+ 
+-ca_bundle_lock: if (disable_tls) void else Io.RwLock = if (disable_tls) {} else .init,
+-ca_bundle: if (disable_tls) void else std.crypto.Certificate.Bundle = if (disable_tls) {} else .empty,
++/// bitwarden-cui patch: decides whether a server's certificate chain is
++/// trusted for its host name (the operating system's trust evaluation).
++/// Replaces std's ca_bundle, which on macOS is every certificate in two
++/// keychain files with their trust settings ignored.
++verify_chain: if (disable_tls) void else *const fn (chain: []const []const u8, host: []const u8) error{TlsCertificateNotVerified}!void,
+ /// Used both for the reader and writer buffers.
+-tls_buffer_size: if (disable_tls) u0 else usize = if (disable_tls) 0 else std.crypto.tls.Client.min_buffer_len,
++tls_buffer_size: if (disable_tls) u0 else usize = if (disable_tls) 0 else TlsClient.min_buffer_len,
+ /// If non-null, ssl secrets are logged to a stream. Creating such a stream
+ /// allows other processes with access to that stream to decrypt all
+ /// traffic over connections created with this `Client`.
+-ssl_key_log: ?*std.crypto.tls.Client.SslKeyLog = null,
+-
+-/// The time used to decide whether certificates are expired.
+-///
+-/// When this is `null`, the next time this client performs an HTTPS request,
+-/// it will first check the time and rescan the system for root certificates.
+-now: ?Io.Timestamp = null,
++ssl_key_log: ?*TlsClient.SslKeyLog = null,
+ 
+ /// The pool of connections that can be reused (and currently in use).
+ connection_pool: ConnectionPool = .{},
+@@ -292,10 +297,9 @@
+     };
+ 
+     const Tls = struct {
+-        client: std.crypto.tls.Client,
++        client: TlsClient,
+         connection: Connection,
+ 
+-        /// Asserts that `client.now` is non-null.
+         fn create(
+             client: *Client,
+             remote_host: HostName,
+@@ -319,7 +323,7 @@
+             assert(base.ptr + alloc_len == socket_read_buffer.ptr + socket_read_buffer.len);
+             @memcpy(host_buffer, remote_host.bytes);
+             const tls: *Tls = @ptrCast(base);
+-            var random_buffer: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
++            var random_buffer: [TlsClient.Options.entropy_len]u8 = undefined;
+             io.random(&random_buffer);
+             tls.* = .{
+                 .connection = .{
+@@ -333,23 +337,17 @@
+                     .closing = false,
+                     .protocol = .tls,
+                 },
+-                // TODO data race here on ca_bundle if the user sets `now` to null
+-                .client = std.crypto.tls.Client.init(
++                .client = TlsClient.init(
+                     &tls.connection.stream_reader.interface,
+                     &tls.connection.stream_writer.interface,
+                     .{
+                         .host = .{ .explicit = remote_host.bytes },
+-                        .ca = .{ .bundle = .{
+-                            .gpa = client.allocator,
+-                            .io = client.io,
+-                            .lock = &client.ca_bundle_lock,
+-                            .bundle = &client.ca_bundle,
+-                        } },
++                        .ca = .{ .platform = client.verify_chain },
+                         .ssl_key_log = client.ssl_key_log,
+                         .read_buffer = tls_read_buffer,
+                         .write_buffer = socket_write_buffer,
+                         .entropy = &random_buffer,
+-                        .realtime_now = client.now.?,
++                        .realtime_now = Io.Clock.real.now(client.io),
+                         // This is appropriate for HTTPS because the HTTP headers contain
+                         // the content length which is used to detect truncation attacks.
+                         .allow_truncation_attacks = true,
+@@ -382,7 +380,7 @@
+         }
+     };
+ 
+-    pub const ReadError = std.crypto.tls.Client.ReadError || Io.net.Stream.Reader.Error;
++    pub const ReadError = TlsClient.ReadError || Io.net.Stream.Reader.Error;
+ 
+     pub fn getReadError(c: *const Connection) ?ReadError {
+         return switch (c.protocol) {
+@@ -935,6 +933,7 @@
+         var bw = try sendBodyUnflushed(r, body);
+         bw.writer.end = body.len;
+         try bw.end();
++        r.payload_pending = false; // bitwarden-cui patch: what BodyWriter.end does via client_request
+         try r.connection.?.flush();
+     }
+ 
+@@ -951,7 +950,7 @@
+             .chunked => .{
+                 .http_protocol_output = http_protocol_output,
+                 .state = .init_chunked,
+-                .client_request = r,
++                .client_request = null, // bitwarden-cui patch: std.http.BodyWriter wants std's Request type
+                 .writer = .{
+                     .buffer = buffer,
+                     .vtable = &.{
+@@ -963,7 +962,7 @@
+             .content_length => |len| .{
+                 .http_protocol_output = http_protocol_output,
+                 .state = .{ .content_length = len },
+-                .client_request = r,
++                .client_request = null, // bitwarden-cui patch: std.http.BodyWriter wants std's Request type
+                 .writer = .{
+                     .buffer = buffer,
+                     .vtable = &.{
+@@ -975,7 +974,7 @@
+             .none => .{
+                 .http_protocol_output = http_protocol_output,
+                 .state = .none,
+-                .client_request = r,
++                .client_request = null, // bitwarden-cui patch: std.http.BodyWriter wants std's Request type
+                 .writer = .{
+                     .buffer = buffer,
+                     .vtable = &.{
+@@ -1316,7 +1315,6 @@
+     assert(client.connection_pool.used.first == null); // There are still active requests.
+ 
+     client.connection_pool.deinit(io);
+-    if (!disable_tls) client.ca_bundle.deinit(client.allocator);
+ 
+     client.* = undefined;
+ }
+@@ -1694,8 +1692,6 @@
+     uri: Uri,
+     options: RequestOptions,
+ ) RequestError!Request {
+-    const io = client.io;
+-
+     if (std.debug.runtime_safety) {
+         for (options.extra_headers) |header| {
+             assert(header.name.len != 0);
+@@ -1712,25 +1708,7 @@
+ 
+     const protocol = Protocol.fromUri(uri) orelse return error.UnsupportedUriScheme;
+ 
+-    if (protocol == .tls) tls: {
+-        if (disable_tls) unreachable;
+-        {
+-            try client.ca_bundle_lock.lockShared(io);
+-            defer client.ca_bundle_lock.unlockShared(io);
+-            if (client.now != null) break :tls;
+-        }
+-        var bundle: std.crypto.Certificate.Bundle = .empty;
+-        defer bundle.deinit(client.allocator);
+-        const now = Io.Clock.real.now(io);
+-        bundle.rescan(client.allocator, io, now) catch |err| switch (err) {
+-            error.Canceled => |e| return e,
+-            else => return error.CertificateBundleLoadFailure,
+-        };
+-        try client.ca_bundle_lock.lock(io);
+-        defer client.ca_bundle_lock.unlock(io);
+-        client.now = now;
+-        std.mem.swap(std.crypto.Certificate.Bundle, &client.ca_bundle, &bundle);
+-    }
++    if (protocol == .tls and disable_tls) unreachable;
+ 
+     const connection = options.connection orelse c: {
+         var host_name_buffer: [HostName.max_len]u8 = undefined;
+@@ -1837,6 +1815,7 @@
+         var body = try req.sendBodyUnflushed(&.{});
+         try body.writer.writeAll(payload);
+         try body.end();
++        req.payload_pending = false; // bitwarden-cui patch: what BodyWriter.end does via client_request
+         try req.connection.?.flush();
+     } else {
+         try req.sendBodiless();

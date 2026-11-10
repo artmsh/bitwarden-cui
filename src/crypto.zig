@@ -126,7 +126,6 @@ pub fn normalizeEmailAscii(out: []u8, email: []const u8) ?[]u8 {
 
 /// Derive the 32-byte master key. `salt_email` must already be normalized.
 pub fn deriveMasterKey(
-    gpa: std.mem.Allocator,
     io: std.Io,
     password: []const u8,
     salt_email: []const u8,
@@ -139,7 +138,9 @@ pub fn deriveMasterKey(
         .argon2id => |a| {
             var salt: [32]u8 = undefined;
             Sha256.hash(salt_email, &salt, .{});
-            std.crypto.pwhash.argon2.kdf(gpa, &key, password, &salt, .{
+            // the work area (memory_mib) is big enough to come from mmap:
+            // wiped, then unmapped (secure.allocator)
+            std.crypto.pwhash.argon2.kdf(secure.allocator, &key, password, &salt, .{
                 .t = a.iterations,
                 .m = a.memory_mib * 1024,
                 .p = @intCast(a.parallelism),
@@ -450,7 +451,7 @@ test "stretch matches HKDF-Expand(prk=master_key)" {
 
 test "pbkdf2 master key and auth hash" {
     const vectors = @import("test_vectors.zig");
-    const mk = try deriveMasterKey(testing.allocator, testing.io, vectors.password, vectors.email_normalized, .{ .pbkdf2 = .{ .iterations = vectors.pbkdf2_iterations } });
+    const mk = try deriveMasterKey(testing.io, vectors.password, vectors.email_normalized, .{ .pbkdf2 = .{ .iterations = vectors.pbkdf2_iterations } });
     var want: [32]u8 = undefined;
     _ = try std.fmt.hexToBytes(&want, vectors.master_key_hex);
     try testing.expectEqualSlices(u8, &want, &mk);
@@ -461,7 +462,7 @@ test "pbkdf2 master key and auth hash" {
 
 test "argon2id master key" {
     const vectors = @import("test_vectors.zig");
-    const mk = try deriveMasterKey(testing.allocator, testing.io, vectors.password, vectors.email_normalized, .{ .argon2id = .{ .iterations = 3, .memory_mib = 16, .parallelism = 2 } });
+    const mk = try deriveMasterKey(testing.io, vectors.password, vectors.email_normalized, .{ .argon2id = .{ .iterations = 3, .memory_mib = 16, .parallelism = 2 } });
     var want: [32]u8 = undefined;
     _ = try std.fmt.hexToBytes(&want, vectors.argon2_master_key_hex);
     try testing.expectEqualSlices(u8, &want, &mk);
