@@ -1,17 +1,3 @@
-diff --git a/vendor/cui/include/cui/cui.h b/vendor/cui/include/cui/cui.h
---- a/vendor/cui/include/cui/cui.h
-+++ b/vendor/cui/include/cui/cui.h
-@@ -298,6 +298,10 @@
- /* True when a text field has keyboard focus (so the app should not treat
-  * typing as shortcuts). */
- CUI_API bool cui_wants_keyboard(cui_ctx *ui);
-+/* bitwarden-cui patch: the focused text field was declared a password field
-+ * (cui_input_opts.password), whether or not it is showing its text. Valid
-+ * after the frame's UI was built (it is reset in cui_begin_frame). */
-+CUI_API bool cui_password_focused(cui_ctx *ui);
- CUI_API bool cui_wants_mouse(cui_ctx *ui);
- 
- /* ------------------------------------------------------------------------ */
 diff --git a/vendor/cui/include/cui/cui_app.h b/vendor/cui/include/cui/cui_app.h
 --- a/vendor/cui/include/cui/cui_app.h
 +++ b/vendor/cui/include/cui/cui_app.h
@@ -23,6 +9,44 @@ diff --git a/vendor/cui/include/cui/cui_app.h b/vendor/cui/include/cui/cui_app.h
  } cui_app_desc;
  
  CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
+diff --git a/vendor/cui/include/cui/cui_render.h b/vendor/cui/include/cui/cui_render.h
+--- a/vendor/cui/include/cui/cui_render.h
++++ b/vendor/cui/include/cui/cui_render.h
+@@ -46,6 +46,17 @@
+  * that part needs copying to the screen; it returns false when nothing changed. */
+ CUI_API void cui_sw_set_incremental(cui_sw_renderer *r, bool on);
+ CUI_API bool cui_sw_last_damage(const cui_sw_renderer *r, int *x, int *y, int *w, int *h);
++/* bitwarden-cui patch: whether `pixels` holds the most recently rendered frame
++ * (double buffering: does the buffer on screen need replacing?) */
++CUI_API bool cui_sw_target_current(const cui_sw_renderer *r, const void *pixels, int width, int height,
++                                   int stride, cui_sw_format fmt);
++/* bitwarden-cui patch: `pixels` is new memory (the renderer must not assume
++ * it holds an earlier frame at the same address) */
++CUI_API void cui_sw_forget(cui_sw_renderer *r, const void *pixels);
++/* bitwarden-cui patch: paint the whole frame without touching incremental state
++ * (a reference for checking incremental output) */
++CUI_API void cui_sw_render_reference(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels,
++                                     int width, int height, int stride, cui_sw_format fmt);
+ 
+ /* Writes a PNG file (RGBA pixels). Returns false on failure. */
+ CUI_API bool cui_write_png(const char *path, const void *rgba, int width, int height, int stride);
+diff --git a/vendor/cui/include/cui/cui.h b/vendor/cui/include/cui/cui.h
+--- a/vendor/cui/include/cui/cui.h
++++ b/vendor/cui/include/cui/cui.h
+@@ -298,6 +298,13 @@
+ /* True when a text field has keyboard focus (so the app should not treat
+  * typing as shortcuts). */
+ CUI_API bool cui_wants_keyboard(cui_ctx *ui);
++/* bitwarden-cui patch: the focused text field was declared a password field
++ * (cui_input_opts.password), whether or not it is showing its text. Valid
++ * after the frame's UI was built (it is reset in cui_begin_frame). */
++CUI_API bool cui_password_focused(cui_ctx *ui);
++/* bitwarden-cui patch: grows with every key press, mouse click, scroll and
++ * typed text (not pointer motion): user activity, for an inactivity timeout */
++CUI_API unsigned long cui_input_serial(cui_ctx *ui);
+ CUI_API bool cui_wants_mouse(cui_ctx *ui);
+ 
+ /* ------------------------------------------------------------------------ */
 diff --git a/vendor/cui/src/cui_core.c b/vendor/cui/src/cui_core.c
 --- a/vendor/cui/src/cui_core.c
 +++ b/vendor/cui/src/cui_core.c
@@ -48,15 +72,47 @@ diff --git a/vendor/cui/src/cui_core.c b/vendor/cui/src/cui_core.c
      while (ui->arena_overflow) {
          struct cui_arena_block *n = ui->arena_overflow->next;
          cui__free(ui, ui->arena_overflow);
-@@ -577,6 +585,7 @@
+@@ -480,6 +488,7 @@
+ 
+ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
+     if ((int)b < 0 || (int)b > 2) return;
++    if (down) ui->input_serial++;
+     cui__poke(ui);
+     if (down && !ui->mdown[b]) {
+         ui->mpressed[b] = true;
+@@ -495,12 +504,13 @@
+     ui->mdown[b] = down;
+ }
+ 
+-void cui_input_scroll(cui_ctx *ui, float dx, float dy) { ui->scroll_dx += dx; ui->scroll_dy += dy; cui__poke(ui); }
++void cui_input_scroll(cui_ctx *ui, float dx, float dy) { ui->scroll_dx += dx; ui->scroll_dy += dy; ui->input_serial++; cui__poke(ui); }
+ 
+ void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods) {
+     /* modifiers are sampled at key presses (and modifier-only changes), so a
+      * quick shortcut tap released before the next frame still registers */
+     if (down || key == CUI_KEY_NONE) ui->mods = mods;
++    if (down && key != CUI_KEY_NONE) ui->input_serial++;
+     cui__poke(ui);
+     if ((int)key <= 0 || key >= CUI_KEY_COUNT) return;
+     if (down && ui->kpressed[key] < 255) ui->kpressed[key]++;
+@@ -544,6 +554,7 @@
+ 
+ void cui_input_text(cui_ctx *ui, const char *utf8) {
+     if (!utf8) return;
++    ui->input_serial++;
+     int n = (int)strlen(utf8);
+     if (ui->text_in_len + n >= (int)sizeof(ui->text_in)) return;
+     /* drop control characters; keys handle those */
+@@ -577,6 +588,8 @@
  bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mdown[b]; }
  bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mpressed[b]; }
  bool cui_wants_keyboard(cui_ctx *ui) { return ui->edit != NULL; }
 +bool cui_password_focused(cui_ctx *ui) { return ui->password_focused; }   /* bitwarden-cui patch */
++unsigned long cui_input_serial(cui_ctx *ui) { return ui->input_serial; }   /* bitwarden-cui patch */
  bool cui_wants_mouse(cui_ctx *ui) { return ui->hot != 0 || ui->active != 0; }
  
  void cui__set_cursor(cui_ctx *ui, cui_cursor c) { ui->cursor = c; }
-@@ -798,6 +807,7 @@
+@@ -798,6 +811,7 @@
      ui->last_id = 0;
      ui->hover_id_for_tooltip = 0;
      ui->edit = NULL;
@@ -64,7 +120,7 @@ diff --git a/vendor/cui/src/cui_core.c b/vendor/cui/src/cui_core.c
  
      int root = cui__node_new(ui, cui__hash_str("#root", 0));
      cui_node *r = cui__node(ui, root);
-@@ -828,7 +838,7 @@
+@@ -828,7 +842,7 @@
      ui->scroll_dx = ui->scroll_dy = 0;
      memset(ui->kpressed, 0, sizeof ui->kpressed);
      ui->text_in_len = 0;
@@ -85,15 +141,16 @@ diff --git a/vendor/cui/src/cui_internal.h b/vendor/cui/src/cui_internal.h
  size_t cui__inflate(const void *src, size_t src_len, void *dst, size_t dst_cap);  /* raw DEFLATE */
  void *cui__realloc(cui_ctx *ui, void *p, size_t size);
  void cui__free(cui_ctx *ui, void *p);
-@@ -574,6 +576,7 @@
+@@ -574,6 +576,8 @@
      bool tree_clicked;
      /* text editing */
      struct cui_edit_state *edit;   /* edit state of the focused text field */
++    unsigned long input_serial;    /* bitwarden-cui patch: counts presses, clicks, scrolls and typed text */
 +    bool password_focused;         /* bitwarden-cui patch: that field is a password field (set while building the frame) */
      cui_id tab_owner;              /* the focused control types Tab instead of moving focus (code editor); set every frame */
      double caret_time;
      /* scope stacks */
-@@ -708,6 +711,7 @@
+@@ -708,6 +712,7 @@
      bool had_focus;
      bool init;
      bool show_password;
@@ -143,10 +200,341 @@ diff --git a/vendor/cui/src/cui_textedit.c b/vendor/cui/src/cui_textedit.c
      cui_id area_id = id ^ 0xED17u;
      if (ui->tf_select_all == id && ui->focus == id) {
          e->anchor = 0;
+diff --git a/vendor/cui/src/platform/cui_app_cocoa.m b/vendor/cui/src/platform/cui_app_cocoa.m
+--- a/vendor/cui/src/platform/cui_app_cocoa.m
++++ b/vendor/cui/src/platform/cui_app_cocoa.m
+@@ -6,7 +6,9 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ #import <QuartzCore/QuartzCore.h>
++#import <IOSurface/IOSurface.h>   /* bitwarden-cui patch: zero-copy software present */
+ #include <dlfcn.h>
++#include <unistd.h>
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@@ -19,6 +21,12 @@
+ @property (nonatomic, strong) NSOpenGLContext *gl;
+ @property (nonatomic, assign) cui_app *app;
+ @property (nonatomic, assign) cui_cursor cursor;
++@property (nonatomic, assign) IOSurfaceRef surface;   /* bitwarden-cui patch: software frames, shown by CA without a copy */
++@property (nonatomic, assign) IOSurfaceRef back;      /* the other buffer, written while `surface` is on screen */
++@property (nonatomic, assign) CGRect last_damage;     /* what the back buffer is missing besides this frame's damage */
++@property (nonatomic, assign) IOSurfaceRef spare;     /* a third buffer, for when the window server still reads `back` */
++@property (nonatomic, assign) unsigned long frames;   /* software frames drawn; idle trimming waits for this to stop */
++@property (nonatomic, assign) unsigned long spare_taken; /* times the spare took over; its release waits for this to stop */
+ @end
+ 
+ static void *cui__mac_libgl;
+@@ -321,6 +329,10 @@
+     CUIPlat *p = (__bridge_transfer CUIPlat *)app->plat;
+     app->plat = NULL;
+     if (p.gl) { [NSOpenGLContext clearCurrentContext]; p.gl = nil; }
++    p.view.layer.contents = nil;
++    if (p.surface) { CFRelease(p.surface); p.surface = NULL; }
++    if (p.back) { CFRelease(p.back); p.back = NULL; }
++    if (p.spare) { CFRelease(p.spare); p.spare = NULL; }
+     p.window.delegate = nil;
+     [p.window close];
+     p.window = nil;
+@@ -358,27 +370,202 @@
+ void cui__plat_gl_swap(cui_app *app) {
+     CUIPlat *p = cui__p(app);
+     [p.gl flushBuffer];
++}
++
++/* bitwarden-cui patch: the window shows an IOSurface as its layer contents.
++ * Core Animation composites an IOSurface without copying it. Two surfaces
++ * alternate (assigning a different contents object is the public way to make
++ * CA pick up new pixels); each frame copies into the back one only the rows
++ * damaged in this frame and the previous one. The stock path made a CGImage
++ * copy of the whole frame, plus CA's copy of that, on every frame (caret
++ * blink, a TOTP countdown). */
++static IOSurfaceRef cui__mac_new_surface(int w, int h) {
++    NSDictionary *props = @{
++        (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h),
++        (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
++    };
++    IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
++    if (!s) return NULL;
++    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    CFPropertyListRef pl = cs ? CGColorSpaceCopyPropertyList(cs) : NULL;
++    if (pl) { IOSurfaceSetValue(s, kIOSurfaceColorSpace, pl); CFRelease(pl); }
++    if (cs) CGColorSpaceRelease(cs);
++    return s;
+ }
+ 
++static bool cui__mac_sized(IOSurfaceRef s, int w, int h) {
++    return s && (int)IOSurfaceGetWidth(s) == w && (int)IOSurfaceGetHeight(s) == h;
++}
++
++static void cui__mac_copy_rows(IOSurfaceRef s, const void *bgra, int stride, int x, int y, int pw, int ph) {
++    IOSurfaceLock(s, 0, NULL);
++    uint8_t *dst = IOSurfaceGetBaseAddress(s);
++    size_t dstride = IOSurfaceGetBytesPerRow(s);
++    for (int r = y; r < y + ph; r++)
++        memcpy(dst + (size_t)r * dstride + (size_t)x * 4, (const uint8_t *)bgra + (size_t)r * (size_t)stride + (size_t)x * 4, (size_t)pw * 4);
++    IOSurfaceUnlock(s, 0, NULL);
++}
++
++/* CUI_VERIFY_PRESENT=1: after each present, the front surface must equal the
++ * frame (a check of the damage bookkeeping; stderr reports differences) */
++static void cui__mac_verify(CUIPlat *p, const void *bgra, int w, int h, int stride) {
++    static int on = -1;
++    static unsigned long n = 0, bad = 0;
++    if (on < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); on = v && *v && strcmp(v, "0") != 0; }
++    if (!on || !p.surface) return;
++    IOSurfaceLock(p.surface, kIOSurfaceLockReadOnly, NULL);
++    const uint8_t *s = IOSurfaceGetBaseAddress(p.surface);
++    size_t ss = IOSurfaceGetBytesPerRow(p.surface);
++    int rows = 0;
++    for (int r = 0; r < h; r++)
++        if (memcmp(s + (size_t)r * ss, (const uint8_t *)bgra + (size_t)r * (size_t)stride, (size_t)w * 4) != 0) rows++;
++    IOSurfaceUnlock(p.surface, kIOSurfaceLockReadOnly, NULL);
++    n++;
++    if (rows) bad++;
++    if (rows || n == 1 || n % 50 == 0) fprintf(stderr, "cui present #%lu: %d stale rows (%lu bad so far)\n", n, rows, bad);
++}
++
++/* show the back surface: it becomes the front */
++static void cui__mac_flip(CUIPlat *p) {
++    IOSurfaceRef front = p.back;
++    p.back = p.surface;
++    p.surface = front;
++    if (!p.view.wantsLayer) p.view.wantsLayer = YES;
++    [CATransaction begin];
++    [CATransaction setDisableActions:YES];
++    p.view.layer.contents = (__bridge id)p.surface;
++    p.view.layer.contentsScale = p.window.backingScaleFactor;
++    [CATransaction commit];
++}
++
+ void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride) {
+     CUIPlat *p = cui__p(app);
+     @autoreleasepool {
+-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+-        CGContextRef ctx = CGBitmapContextCreate((void *)bgra, (size_t)w, (size_t)h, 8, (size_t)stride, cs,
+-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+-        CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+-        if (!p.view.wantsLayer) p.view.wantsLayer = YES;
+-        [CATransaction begin];
+-        [CATransaction setDisableActions:YES];
+-        p.view.layer.contents = (__bridge id)img;
+-        p.view.layer.contentsScale = p.window.backingScaleFactor;
+-        [CATransaction commit];
+-        if (img) CGImageRelease(img);
+-        if (ctx) CGContextRelease(ctx);
+-        CGColorSpaceRelease(cs);
++        if (!cui__mac_sized(p.back, w, h)) {
++            if (p.back) CFRelease(p.back);
++            p.back = cui__mac_new_surface(w, h);
++            if (!p.back) return;
++        }
++        cui__mac_copy_rows(p.back, bgra, stride, 0, 0, w, h);
++        cui__mac_flip(p);
++        cui__mac_verify(p, bgra, w, h, stride);
++        /* the new back buffer is stale everywhere (or the wrong size) */
++        p.last_damage = CGRectMake(0, 0, w, h);
++        if (!cui__mac_sized(p.back, w, h)) { if (p.back) CFRelease(p.back); p.back = NULL; }
++    }
++}
++
++bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
++    CUIPlat *p = cui__p(app);
++    if (!cui__mac_sized(p.surface, w, h)) return false;
++    if (!p.back) {
++        /* second buffer of this size: start it as a full copy */
++        p.back = cui__mac_new_surface(w, h);
++        if (!p.back) return false;
++        p.last_damage = CGRectMake(0, 0, w, h);
+     }
++    CGRect cur = CGRectIntersection(CGRectMake(x, y, pw, ph), CGRectMake(0, 0, w, h));
++    if (CGRectIsNull(cur) || CGRectIsEmpty(cur)) return true;
++    CGRect u = CGRectIntegral(CGRectUnion(cur, p.last_damage));
++    @autoreleasepool {
++        cui__mac_copy_rows(p.back, bgra, stride, (int)u.origin.x, (int)u.origin.y, (int)u.size.width, (int)u.size.height);
++        cui__mac_flip(p);
++        cui__mac_verify(p, bgra, w, h, stride);
++    }
++    p.last_damage = cur;
++    return true;
+ }
+ 
++/* bitwarden-cui patch: the renderer draws straight into the back surface
++ * (no frame buffer of CUI's own and no copy); it keeps a record per surface
++ * of what that surface holds, so it repaints only what differs there.
++ *
++ * Right after a flip the window server may still be reading the surface
++ * that just left the screen; drawing into it then could show a half-drawn
++ * frame. Like a CAMetalLayer with two drawables, the next frame waits for
++ * it (measured while typing: freed within 0.3-4.5 ms, median 2.2 ms). Past
++ * an 8 ms budget a third surface takes over; it is released once it has
++ * gone unneeded for two seconds, and both off-screen surfaces are released
++ * two seconds after the last frame (the next frame repaints in full). */
++static void cui__mac_release(IOSurfaceRef s) { if (s) CFRelease(s); }
++
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
++    CUIPlat *p = cui__p(app);
++    static int verify = -1;
++    static unsigned long n = 0, swapped = 0, busy = 0, waited = 0;
++    if (verify < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); verify = v && *v && strcmp(v, "0") != 0; }
++    *fresh = false;
++    if (!cui__mac_sized(p.back, w, h)) {
++        cui__mac_release(p.back);
++        p.back = cui__mac_new_surface(w, h);
++        if (!p.back) return false;
++        *fresh = true;
++    } else if (IOSurfaceIsInUse(p.back)) {
++        waited++;
++        double t0 = cui__plat_now();
++        while (IOSurfaceIsInUse(p.back) && cui__plat_now() - t0 < 0.008) usleep(200);
++    }
++    if (IOSurfaceIsInUse(p.back)) {
++        bool created = false;
++        if (!cui__mac_sized(p.spare, w, h)) {
++            cui__mac_release(p.spare);
++            p.spare = cui__mac_new_surface(w, h);
++            created = p.spare != NULL;
++        }
++        if (p.spare && !IOSurfaceIsInUse(p.spare)) {
++            IOSurfaceRef t = p.back;
++            *fresh = created;
++            p.back = p.spare;
++            p.spare = t;
++            swapped++;
++            unsigned long taken = ++p.spare_taken;
++            __weak CUIPlat *weak = p;
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++                CUIPlat *q = weak;
++                if (!q || q.spare_taken != taken) return;   /* needed again since */
++                cui__mac_release(q.spare); q.spare = NULL;
++            });
++        }
++    }
++    if (verify) {
++        n++;
++        bool in_use = IOSurfaceIsInUse(p.back);
++        if (in_use) busy++;
++        if (in_use || n % 50 == 0)
++            fprintf(stderr, "cui target #%lu: back surface %s (%lu waited for, %lu taken over by the spare, %lu drawn in use)\n", n, in_use ? "IN USE" : "free", waited, swapped, busy);
++    }
++    if (IOSurfaceLock(p.back, 0, NULL) != kIOReturnSuccess) return false;
++    *back = IOSurfaceGetBaseAddress(p.back);
++    *stride = (int)IOSurfaceGetBytesPerRow(p.back);
++    *front = cui__mac_sized(p.surface, w, h) && (int)IOSurfaceGetBytesPerRow(p.surface) == *stride
++                 ? IOSurfaceGetBaseAddress(p.surface) : NULL;
++    return true;
++}
++
++void cui__plat_sw_target_done(cui_app *app, bool show) {
++    CUIPlat *p = cui__p(app);
++    IOSurfaceUnlock(p.back, 0, NULL);
++    if (show) {
++        @autoreleasepool { cui__mac_flip(p); }
++        /* the surface now at the back is the previous frame, or the wrong size */
++        if (!cui__mac_sized(p.back, (int)IOSurfaceGetWidth(p.surface), (int)IOSurfaceGetHeight(p.surface))) {
++            cui__mac_release(p.back);
++            p.back = NULL;
++        }
++    }
++    unsigned long frame = ++p.frames;
++    __weak CUIPlat *weak = p;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++        CUIPlat *q = weak;
++        if (!q || q.frames != frame) return;   /* drawn since */
++        const char *v = getenv("CUI_VERIFY_PRESENT");
++        if (v && *v && strcmp(v, "0") != 0 && (q.back || q.spare))
++            fprintf(stderr, "cui idle: released %d off-screen surface(s)\n", (q.back != NULL) + (q.spare != NULL));
++        cui__mac_release(q.back); q.back = NULL;
++        cui__mac_release(q.spare); q.spare = NULL;
++    });
++}
++
+ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h) {
+     CUIPlat *p = cui__p(app);
+     NSRect b = p.view.bounds;
+@@ -420,11 +607,6 @@
+ 
+ #pragma clang diagnostic pop
+ 
+-bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
+-    (void)app; (void)bgra; (void)w; (void)h; (void)stride; (void)x; (void)y; (void)pw; (void)ph;
+-    return false;   /* the whole buffer is shown each time */
+-}
+-
+ double cui__plat_refresh_hz(cui_app *app) {
+     NSScreen *s = cui__p(app).window.screen;
+     if (s && [s respondsToSelector:NSSelectorFromString(@"maximumFramesPerSecond")])   /* macOS 12 and later */
+diff --git a/vendor/cui/src/platform/cui_app_glfw.c b/vendor/cui/src/platform/cui_app_glfw.c
+--- a/vendor/cui/src/platform/cui_app_glfw.c
++++ b/vendor/cui/src/platform/cui_app_glfw.c
+@@ -212,3 +212,10 @@
+ }
+ 
+ void cui__plat_gl_release(cui_app *app) { (void)app; }   /* not used: these keep OpenGL */
++
++/* bitwarden-cui patch: no platform-owned software buffers here */
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
++    (void)app; (void)w; (void)h; (void)back; (void)stride; (void)front; (void)fresh;
++    return false;
++}
++void cui__plat_sw_target_done(cui_app *app, bool show) { (void)app; (void)show; }
+diff --git a/vendor/cui/src/platform/cui_app_sdl2.c b/vendor/cui/src/platform/cui_app_sdl2.c
+--- a/vendor/cui/src/platform/cui_app_sdl2.c
++++ b/vendor/cui/src/platform/cui_app_sdl2.c
+@@ -232,3 +232,10 @@
+ }
+ 
+ void cui__plat_gl_release(cui_app *app) { (void)app; }   /* not used: these keep OpenGL */
++
++/* bitwarden-cui patch: no platform-owned software buffers here */
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
++    (void)app; (void)w; (void)h; (void)back; (void)stride; (void)front; (void)fresh;
++    return false;
++}
++void cui__plat_sw_target_done(cui_app *app, bool show) { (void)app; (void)show; }
+diff --git a/vendor/cui/src/platform/cui_app_win32.c b/vendor/cui/src/platform/cui_app_win32.c
+--- a/vendor/cui/src/platform/cui_app_win32.c
++++ b/vendor/cui/src/platform/cui_app_win32.c
+@@ -551,3 +551,10 @@
+     cui__win32 *w = cui__w(app);
+     if (w->glrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(w->glrc); w->glrc = NULL; }
+ }
++
++/* bitwarden-cui patch: no platform-owned software buffers here */
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
++    (void)app; (void)w; (void)h; (void)back; (void)stride; (void)front; (void)fresh;
++    return false;
++}
++void cui__plat_sw_target_done(cui_app *app, bool show) { (void)app; (void)show; }
+diff --git a/vendor/cui/src/platform/cui_app_x11.c b/vendor/cui/src/platform/cui_app_x11.c
+--- a/vendor/cui/src/platform/cui_app_x11.c
++++ b/vendor/cui/src/platform/cui_app_x11.c
+@@ -727,3 +727,10 @@
+         cui__x11_event(app, &ev);
+     }
+ }
++
++/* bitwarden-cui patch: no platform-owned software buffers here */
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
++    (void)app; (void)w; (void)h; (void)back; (void)stride; (void)front; (void)fresh;
++    return false;
++}
++void cui__plat_sw_target_done(cui_app *app, bool show) { (void)app; (void)show; }
 diff --git a/vendor/cui/src/platform/cui_app.c b/vendor/cui/src/platform/cui_app.c
 --- a/vendor/cui/src/platform/cui_app.c
 +++ b/vendor/cui/src/platform/cui_app.c
-@@ -48,6 +48,7 @@
+@@ -1,6 +1,9 @@
+ /* The shared app loop: renderer selection, frame pacing, event driven
+  * sleeping and screenshots. Backends supply windows and events. */
+ #include "cui_platform.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ static cui_app *cui__current_app;
+ static void cui__app_set_clip(void *user, const char *utf8);
+@@ -48,6 +51,7 @@
      memset(&cd, 0, sizeof cd);
      cd.theme = mode;
      cd.accent = d->accent;
@@ -154,7 +542,7 @@ diff --git a/vendor/cui/src/platform/cui_app.c b/vendor/cui/src/platform/cui_app
      app->ui = cui_create(&cd);
      if (!app->ui) { free(app); return NULL; }
      if (!cui__plat_init(app)) {
-@@ -111,6 +112,7 @@
+@@ -111,6 +115,7 @@
      if (app->sw) cui_sw_destroy(app->sw);
      free(app->sw_pixels);
      cui_destroy(app->ui);
@@ -162,7 +550,7 @@ diff --git a/vendor/cui/src/platform/cui_app.c b/vendor/cui/src/platform/cui_app
      free(app->clipboard);
      free(app);
  }
-@@ -147,6 +149,7 @@
+@@ -147,6 +152,7 @@
  static const char *cui__app_get_clip(void *user) { cui_app *app = user; return app->clipboard; }
  
  void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
@@ -170,3 +558,258 @@ diff --git a/vendor/cui/src/platform/cui_app.c b/vendor/cui/src/platform/cui_app
      free(app->clipboard);
      app->clipboard = NULL;
      if (!utf8) return;
+@@ -155,6 +161,38 @@
+     if (app->clipboard) memcpy(app->clipboard, utf8, n + 1);
+ }
+ 
++/* bitwarden-cui patch: CUI_VERIFY_PRESENT=1 also renders every frame in full
++ * into a scratch buffer and compares the incremental result with it (and the
++ * buffer left on screen, when it is not replaced) */
++static int cui__app_rows_differ(const uint8_t *a, int astride, const uint8_t *b, int w, int h) {
++    int rows = 0;
++    for (int r = 0; r < h; r++)
++        if (memcmp(a + (size_t)r * (size_t)astride, b + (size_t)r * (size_t)w * 4, (size_t)w * 4) != 0) rows++;
++    return rows;
++}
++static void cui__app_verify(cui_app *app, const cui_draw_data *dd, const void *back, const void *front, int w, int h, int stride) {
++    static int on = -1;
++    static unsigned long n = 0, bad = 0, shown = 0;
++    static int lw = 0, lh = 0;
++    static uint8_t *ref = NULL;
++    static size_t ref_cap = 0;
++    if (on < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); on = v && *v && strcmp(v, "0") != 0; }
++    if (!on) return;
++    size_t need = (size_t)w * (size_t)h * 4;
++    if (need > ref_cap) { free(ref); ref = malloc(need); ref_cap = ref ? need : 0; }
++    if (!ref) return;
++    cui_sw_render_reference(app->sw, dd, ref, w, h, w * 4, CUI_SW_BGRA);
++    int rb = cui__app_rows_differ(back, stride, ref, w, h);
++    int rf = front ? cui__app_rows_differ(front, stride, ref, w, h) : 0;
++    n++;
++    if (rb || rf) bad++;
++    if (!front) shown++;
++    if (rb || rf || n == 1 || n % 50 == 0 || w != lw || h != lh)
++        fprintf(stderr, "cui frame #%lu (%dx%d, %s): %d back rows, %d front rows differ from a full render (%lu shown, %lu bad so far)\n",
++                n, w, h, front ? "kept" : "shown", rb, rf, shown, bad);
++    lw = w; lh = h;
++}
++
+ void cui__app_render(cui_app *app) {
+     if (app->in_frame) {
+         cui_end_frame(app->ui);
+@@ -167,6 +205,21 @@
+         cui_gl_render(app->gl, dd, true);
+         cui__plat_gl_swap(app);
+     } else {
++        void *back; const void *front; int bstride; bool fresh = false;
++        if (cui__plat_sw_target(app, w, h, &back, &bstride, &front, &fresh)) {
++            /* bitwarden-cui patch: draw straight into the platform's back buffer */
++            if (app->sw_pixels) { free(app->sw_pixels); app->sw_pixels = NULL; app->sw_w = app->sw_h = 0; }
++            if (fresh) cui_sw_forget(app->sw, back);
++            cui_sw_render(app->sw, dd, back, w, h, bstride, CUI_SW_BGRA);
++            bool show = app->force_present || !app->presented_once || !front ||
++                        !cui_sw_target_current(app->sw, front, w, h, bstride, CUI_SW_BGRA);
++            cui__app_verify(app, dd, back, show ? NULL : front, w, h, bstride);
++            cui__plat_sw_target_done(app, show);
++            app->force_present = false;
++            app->presented_once = true;
++            app->last_present = cui__plat_now();
++            return;
++        }
+         if (w != app->sw_w || h != app->sw_h) {
+             free(app->sw_pixels);
+             app->sw_pixels = malloc((size_t)w * (size_t)h * 4);
+diff --git a/vendor/cui/src/platform/cui_platform.h b/vendor/cui/src/platform/cui_platform.h
+--- a/vendor/cui/src/platform/cui_platform.h
++++ b/vendor/cui/src/platform/cui_platform.h
+@@ -47,6 +47,14 @@
+ /* software: shows only the part (x, y, pw, ph) of the buffer that changed; false when the
+  * backend cannot, and the whole buffer is shown instead */
+ bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
++/* bitwarden-cui patch: software frames drawn straight into the platform's
++ * back buffer (no separate frame buffer, no copy). sw_target locks the back
++ * buffer (w x h BGRA) and returns it, plus the front buffer's address (NULL if
++ * none) for cui_sw_target_current, and whether the back buffer was just
++ * allocated (`fresh`: contents undefined); sw_target_done unlocks it and, if `show`,
++ * puts it on screen. A platform without such buffers returns false. */
++bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh);
++void cui__plat_sw_target_done(cui_app *app, bool show);
+ void cui__plat_wait(cui_app *app, double timeout);   /* < 0 waits for the next event */
+ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
+ void cui__plat_set_title(cui_app *app, const char *title);
+diff --git a/vendor/cui/src/render/cui_render_sw.c b/vendor/cui/src/render/cui_render_sw.c
+--- a/vendor/cui/src/render/cui_render_sw.c
++++ b/vendor/cui/src/render/cui_render_sw.c
+@@ -26,6 +26,9 @@
+ } cui__sw_tex;
+ 
+ #define CUI__SW_TILE 64
++/* bitwarden-cui patch: buffers the renderer remembers the contents of (the
++ * window's three surfaces and a screenshot buffer) */
++#define CUI__SW_SLOTS 4
+ 
+ struct cui_sw_renderer {
+     cui__sw_tex *tex;
+@@ -33,9 +36,18 @@
+     int threads;
+     /* incremental: repaint only the tiles whose triangles changed since the last frame */
+     bool incremental;
+-    const void *last_px; int last_w, last_h, last_stride; cui_sw_format last_fmt;
+-    uint64_t *tiles, *prev; int tiles_cap;
++    uint64_t *tiles; int tiles_cap;
+     uint8_t *force;                        /* tiles that sample a part of a texture that changed */
++    /* bitwarden-cui patch: one record per target buffer (a double-buffered window
++     * alternates between two), so drawing into a buffer repaints exactly the tiles
++     * that differ from what that buffer holds, however many frames old it is */
++    struct cui__sw_slot {
++        const void *px; int w, h, stride; cui_sw_format fmt;
++        uint64_t *prev;                    /* tile hashes of what the buffer holds */
++        uint8_t *pend;                     /* tiles forced while other buffers were drawn */
++        bool valid; unsigned long used;
++    } slot[CUI__SW_SLOTS];
++    unsigned long frame_no;
+     int damage[4];                         /* x0, y0, x1, y1 of the last frame's repaint */
+     /* texture parts written since the last frame: triangles sampling them are drawn again
+      * (new glyphs go to unused parts, so text already on screen stays put) */
+@@ -138,13 +150,47 @@
+     for (int i = 0; i < r->tex_count; i++) free(r->tex[i].data);
+     free(r->tex);
+     free(r->tiles);
+-    free(r->prev);
+     free(r->force);
++    for (int i = 0; i < CUI__SW_SLOTS; i++) { free(r->slot[i].prev); free(r->slot[i].pend); }
+     free(r);
+ }
+ 
+ void cui_sw_set_threads(cui_sw_renderer *r, int threads) { r->threads = threads < 1 ? 1 : (threads > 32 ? 32 : threads); }
+-void cui_sw_set_incremental(cui_sw_renderer *r, bool on) { if (r) { r->incremental = on; r->last_px = NULL; } }
++void cui_sw_set_incremental(cui_sw_renderer *r, bool on) { if (r) { r->incremental = on; for (int i = 0; i < CUI__SW_SLOTS; i++) r->slot[i].valid = false; } }
++
++static void cui__sw_paint_rect(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt,
++                               int x0, int y0, int x1, int y1);
++
++/* bitwarden-cui patch: whether `pixels` holds the frame last rendered (into
++ * any buffer): its record matches the latest tile hashes and owes no forced tiles */
++bool cui_sw_target_current(const cui_sw_renderer *r, const void *pixels, int width, int height, int stride, cui_sw_format fmt) {
++    if (!r || !r->incremental || !r->tiles || !pixels) return false;
++    int nt = ((width + CUI__SW_TILE - 1) / CUI__SW_TILE) * ((height + CUI__SW_TILE - 1) / CUI__SW_TILE);
++    if (nt > r->tiles_cap) return false;
++    for (int i = 0; i < CUI__SW_SLOTS; i++) {
++        const struct cui__sw_slot *c = &r->slot[i];
++        if (!c->valid || c->px != pixels || c->w != width || c->h != height || c->stride != stride || c->fmt != fmt) continue;
++        if (memcmp(c->prev, r->tiles, sizeof(uint64_t) * (size_t)nt) != 0) return false;
++        for (int k = 0; k < nt; k++) if (c->pend[k]) return false;
++        return true;
++    }
++    return false;
++}
++
++/* bitwarden-cui patch: `pixels` was (re)allocated and holds nothing drawn */
++void cui_sw_forget(cui_sw_renderer *r, const void *pixels) {
++    if (!r) return;
++    for (int i = 0; i < CUI__SW_SLOTS; i++) if (r->slot[i].px == pixels) r->slot[i].valid = false;
++}
++
++/* bitwarden-cui patch: paint the whole frame into `pixels`, leaving the
++ * incremental state alone (a reference to check incremental output against) */
++void cui_sw_render_reference(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt) {
++    if (!r || !dd || !pixels) return;
++    int d[4] = { r->damage[0], r->damage[1], r->damage[2], r->damage[3] };
++    cui__sw_paint_rect(r, dd, pixels, width, height, stride, fmt, 0, 0, width, height);
++    for (int i = 0; i < 4; i++) r->damage[i] = d[i];
++}
+ bool cui_sw_last_damage(const cui_sw_renderer *r, int *x, int *y, int *w, int *h) {
+     if (!r) return false;
+     if (x) *x = r->damage[0];
+@@ -677,21 +723,43 @@
+         return;
+     }
+     int tw = (width + CUI__SW_TILE - 1) / CUI__SW_TILE, th = (height + CUI__SW_TILE - 1) / CUI__SW_TILE;
+-    if (tw * th > r->tiles_cap) {
+-        free(r->tiles); free(r->prev); free(r->force);
+-        r->tiles_cap = tw * th;
+-        r->tiles = malloc(sizeof(uint64_t) * (size_t)r->tiles_cap);
+-        r->prev = malloc(sizeof(uint64_t) * (size_t)r->tiles_cap);
+-        r->force = malloc((size_t)r->tiles_cap);
+-        r->last_px = NULL;
+-        if (!r->tiles || !r->prev || !r->force) {
+-            free(r->tiles); free(r->prev); free(r->force); r->tiles = r->prev = NULL; r->force = NULL; r->tiles_cap = 0;
++    int nt = tw * th;
++    if (nt > r->tiles_cap) {
++        free(r->tiles); free(r->force);
++        r->tiles = malloc(sizeof(uint64_t) * (size_t)nt);
++        r->force = malloc((size_t)nt);
++        bool ok = r->tiles && r->force;
++        for (int i = 0; i < CUI__SW_SLOTS; i++) {
++            free(r->slot[i].prev); free(r->slot[i].pend);
++            r->slot[i].prev = malloc(sizeof(uint64_t) * (size_t)nt);
++            r->slot[i].pend = malloc((size_t)nt);
++            r->slot[i].valid = false;
++            ok = ok && r->slot[i].prev && r->slot[i].pend;
++        }
++        r->tiles_cap = nt;
++        if (!ok) {
++            free(r->tiles); free(r->force); r->tiles = NULL; r->force = NULL; r->tiles_cap = 0;
++            for (int i = 0; i < CUI__SW_SLOTS; i++) { free(r->slot[i].prev); free(r->slot[i].pend); r->slot[i].prev = NULL; r->slot[i].pend = NULL; }
+             r->incremental = false; cui_sw_render(r, dd, pixels, width, height, stride, fmt); return;
+         }
+     }
+     cui__sw_tile_hashes(r, dd, r->tiles, r->force, tw, th);
+-    bool full = pixels != r->last_px || width != r->last_w || height != r->last_h || stride != r->last_stride || fmt != r->last_fmt || r->changed_overflow;
+-    r->last_px = pixels; r->last_w = width; r->last_h = height; r->last_stride = stride; r->last_fmt = fmt;
++    /* the record of this buffer; a buffer not seen (or reshaped) gets the least recently used one */
++    struct cui__sw_slot *s = NULL;
++    for (int i = 0; i < CUI__SW_SLOTS && !s; i++) {
++        struct cui__sw_slot *c = &r->slot[i];
++        if (c->valid && c->px == pixels && c->w == width && c->h == height && c->stride == stride && c->fmt == fmt) s = c;
++    }
++    bool full = r->changed_overflow;
++    if (!s) {
++        s = &r->slot[0];
++        for (int i = 1; i < CUI__SW_SLOTS; i++)
++            if (!r->slot[i].valid ? s->valid : (s->valid && r->slot[i].used < s->used)) s = &r->slot[i];
++        s->px = pixels; s->w = width; s->h = height; s->stride = stride; s->fmt = fmt;
++        full = true;
++    }
++    s->used = ++r->frame_no;
++    bool overflow = r->changed_overflow;
+     r->nchanged = 0; r->changed_overflow = false;
+     r->damage[0] = width; r->damage[1] = height; r->damage[2] = 0; r->damage[3] = 0;
+     if (full) {
+@@ -699,10 +767,13 @@
+         r->damage[0] = 0; r->damage[1] = 0; r->damage[2] = width; r->damage[3] = height;
+     } else {
+         /* one span of changed tiles per tile row; rows with overlapping spans are joined */
+-        int rx0 = 0, rx1 = 0, ry0 = -1, ry1 = 0, dirty_tiles = 0;
++        int rx0 = 0, rx1 = 0, ry0 = -1, ry1 = 0;
+         for (int ty = 0; ty <= th; ty++) {
+             int a = -1, b = -1;
+-            if (ty < th) for (int tx = 0; tx < tw; tx++) if (r->tiles[ty * tw + tx] != r->prev[ty * tw + tx] || r->force[ty * tw + tx]) { if (a < 0) a = tx; b = tx; dirty_tiles++; }
++            if (ty < th) for (int tx = 0; tx < tw; tx++) {
++                int k = ty * tw + tx;
++                if (r->tiles[k] != s->prev[k] || r->force[k] || s->pend[k]) { if (a < 0) a = tx; b = tx; }
++            }
+             if (a >= 0 && ry0 >= 0 && a <= rx1 && b >= rx0 - 1) { rx0 = CUI_MIN(rx0, a); rx1 = CUI_MAX(rx1, b); ry1 = ty; continue; }
+             if (ry0 >= 0) {   /* paint the rectangle so far */
+                 int x0 = rx0 * CUI__SW_TILE, y0 = ry0 * CUI__SW_TILE, x1 = CUI_MIN(width, (rx1 + 1) * CUI__SW_TILE), y1 = CUI_MIN(height, (ry1 + 1) * CUI__SW_TILE);
+@@ -713,9 +784,18 @@
+             }
+             if (a >= 0) { rx0 = a; rx1 = b; ry0 = ry1 = ty; }
+         }
+-        (void)dirty_tiles;
+     }
+-    uint64_t *t = r->prev; r->prev = r->tiles; r->tiles = t;
++    memcpy(s->prev, r->tiles, sizeof(uint64_t) * (size_t)nt);
++    memset(s->pend, 0, (size_t)nt);
++    s->valid = true;
++    /* the other buffers still show the texture parts that changed now */
++    for (int i = 0; i < CUI__SW_SLOTS; i++) {
++        struct cui__sw_slot *o = &r->slot[i];
++        if (o == s || !o->valid) continue;
++        /* a buffer of another shape has another tile grid */
++        if (overflow || o->w != width || o->h != height) { o->valid = false; continue; }
++        for (int k = 0; k < nt; k++) o->pend[k] |= r->force[k];
++    }
+ }
+ 
+ /* ---- PNG writer ---- */

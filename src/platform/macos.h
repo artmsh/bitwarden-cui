@@ -1,7 +1,7 @@
 /* macOS services for the GUI that CUI does not cover: a clipboard that
  * keeps secrets out of clipboard managers and clears itself, Secure Event
  * Input, waking the UI loop from the worker thread, sleep/lock signals,
- * system idle time, and the browser session for WebAuthn and Duo. */
+ * and the browser session for WebAuthn and Duo. */
 #ifndef BWCUI_MACOS_H
 #define BWCUI_MACOS_H
 #include <stdbool.h>
@@ -40,7 +40,6 @@ enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4 }
 /* Events since the last call (bit set of BWP_EV_*). */
 uint32_t bwp_take_events(void);
 /* Seconds since the last keyboard or mouse input anywhere in the session. */
-double bwp_system_idle_seconds(void);
 
 /* Browser session (ASWebAuthenticationSession) that ends on a URL with the
  * given scheme. One at a time. */

@@ -488,6 +488,7 @@ void cui_input_mouse_leave(cui_ctx *ui) { ui->mouse_inside = false; ui->mx = -1e
 
 void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
     if ((int)b < 0 || (int)b > 2) return;
+    if (down) ui->input_serial++;
     cui__poke(ui);
     if (down && !ui->mdown[b]) {
         ui->mpressed[b] = true;
@@ -503,12 +504,13 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
     ui->mdown[b] = down;
 }
 
-void cui_input_scroll(cui_ctx *ui, float dx, float dy) { ui->scroll_dx += dx; ui->scroll_dy += dy; cui__poke(ui); }
+void cui_input_scroll(cui_ctx *ui, float dx, float dy) { ui->scroll_dx += dx; ui->scroll_dy += dy; ui->input_serial++; cui__poke(ui); }
 
 void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods) {
     /* modifiers are sampled at key presses (and modifier-only changes), so a
      * quick shortcut tap released before the next frame still registers */
     if (down || key == CUI_KEY_NONE) ui->mods = mods;
+    if (down && key != CUI_KEY_NONE) ui->input_serial++;
     cui__poke(ui);
     if ((int)key <= 0 || key >= CUI_KEY_COUNT) return;
     if (down && ui->kpressed[key] < 255) ui->kpressed[key]++;
@@ -552,6 +554,7 @@ bool cui_file_drag_active(cui_ctx *ui) { return ui->drag_hover; }
 
 void cui_input_text(cui_ctx *ui, const char *utf8) {
     if (!utf8) return;
+    ui->input_serial++;
     int n = (int)strlen(utf8);
     if (ui->text_in_len + n >= (int)sizeof(ui->text_in)) return;
     /* drop control characters; keys handle those */
@@ -586,6 +589,7 @@ bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (in
 bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mpressed[b]; }
 bool cui_wants_keyboard(cui_ctx *ui) { return ui->edit != NULL; }
 bool cui_password_focused(cui_ctx *ui) { return ui->password_focused; }   /* bitwarden-cui patch */
+unsigned long cui_input_serial(cui_ctx *ui) { return ui->input_serial; }   /* bitwarden-cui patch */
 bool cui_wants_mouse(cui_ctx *ui) { return ui->hot != 0 || ui->active != 0; }
 
 void cui__set_cursor(cui_ctx *ui, cui_cursor c) { ui->cursor = c; }

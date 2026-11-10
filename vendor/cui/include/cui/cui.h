@@ -302,6 +302,9 @@ CUI_API bool cui_wants_keyboard(cui_ctx *ui);
  * (cui_input_opts.password), whether or not it is showing its text. Valid
  * after the frame's UI was built (it is reset in cui_begin_frame). */
 CUI_API bool cui_password_focused(cui_ctx *ui);
+/* bitwarden-cui patch: grows with every key press, mouse click, scroll and
+ * typed text (not pointer motion): user activity, for an inactivity timeout */
+CUI_API unsigned long cui_input_serial(cui_ctx *ui);
 CUI_API bool cui_wants_mouse(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */

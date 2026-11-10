@@ -212,3 +212,10 @@ double cui__plat_refresh_hz(cui_app *app) {
 }
 
 void cui__plat_gl_release(cui_app *app) { (void)app; }   /* not used: these keep OpenGL */
+
+/* bitwarden-cui patch: no platform-owned software buffers here */
+bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
+    (void)app; (void)w; (void)h; (void)back; (void)stride; (void)front; (void)fresh;
+    return false;
+}
+void cui__plat_sw_target_done(cui_app *app, bool show) { (void)app; (void)show; }

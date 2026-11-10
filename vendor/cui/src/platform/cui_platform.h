@@ -47,6 +47,14 @@ void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride)
 /* software: shows only the part (x, y, pw, ph) of the buffer that changed; false when the
  * backend cannot, and the whole buffer is shown instead */
 bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
+/* bitwarden-cui patch: software frames drawn straight into the platform's
+ * back buffer (no separate frame buffer, no copy). sw_target locks the back
+ * buffer (w x h BGRA) and returns it, plus the front buffer's address (NULL if
+ * none) for cui_sw_target_current, and whether the back buffer was just
+ * allocated (`fresh`: contents undefined); sw_target_done unlocks it and, if `show`,
+ * puts it on screen. A platform without such buffers returns false. */
+bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh);
+void cui__plat_sw_target_done(cui_app *app, bool show);
 void cui__plat_wait(cui_app *app, double timeout);   /* < 0 waits for the next event */
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
 void cui__plat_set_title(cui_app *app, const char *title);

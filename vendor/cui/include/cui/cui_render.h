@@ -46,6 +46,17 @@ CUI_API void cui_sw_set_threads(cui_sw_renderer *r, int threads);
  * that part needs copying to the screen; it returns false when nothing changed. */
 CUI_API void cui_sw_set_incremental(cui_sw_renderer *r, bool on);
 CUI_API bool cui_sw_last_damage(const cui_sw_renderer *r, int *x, int *y, int *w, int *h);
+/* bitwarden-cui patch: whether `pixels` holds the most recently rendered frame
+ * (double buffering: does the buffer on screen need replacing?) */
+CUI_API bool cui_sw_target_current(const cui_sw_renderer *r, const void *pixels, int width, int height,
+                                   int stride, cui_sw_format fmt);
+/* bitwarden-cui patch: `pixels` is new memory (the renderer must not assume
+ * it holds an earlier frame at the same address) */
+CUI_API void cui_sw_forget(cui_sw_renderer *r, const void *pixels);
+/* bitwarden-cui patch: paint the whole frame without touching incremental state
+ * (a reference for checking incremental output) */
+CUI_API void cui_sw_render_reference(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels,
+                                     int width, int height, int stride, cui_sw_format fmt);
 
 /* Writes a PNG file (RGBA pixels). Returns false on failure. */
 CUI_API bool cui_write_png(const char *path, const void *rgba, int width, int height, int stride);

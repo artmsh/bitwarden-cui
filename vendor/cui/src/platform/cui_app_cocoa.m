@@ -6,7 +6,9 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#import <IOSurface/IOSurface.h>   /* bitwarden-cui patch: zero-copy software present */
 #include <dlfcn.h>
+#include <unistd.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -19,6 +21,12 @@
 @property (nonatomic, strong) NSOpenGLContext *gl;
 @property (nonatomic, assign) cui_app *app;
 @property (nonatomic, assign) cui_cursor cursor;
+@property (nonatomic, assign) IOSurfaceRef surface;   /* bitwarden-cui patch: software frames, shown by CA without a copy */
+@property (nonatomic, assign) IOSurfaceRef back;      /* the other buffer, written while `surface` is on screen */
+@property (nonatomic, assign) CGRect last_damage;     /* what the back buffer is missing besides this frame's damage */
+@property (nonatomic, assign) IOSurfaceRef spare;     /* a third buffer, for when the window server still reads `back` */
+@property (nonatomic, assign) unsigned long frames;   /* software frames drawn; idle trimming waits for this to stop */
+@property (nonatomic, assign) unsigned long spare_taken; /* times the spare took over; its release waits for this to stop */
 @end
 
 static void *cui__mac_libgl;
@@ -321,6 +329,10 @@ void cui__plat_shutdown(cui_app *app) {
     CUIPlat *p = (__bridge_transfer CUIPlat *)app->plat;
     app->plat = NULL;
     if (p.gl) { [NSOpenGLContext clearCurrentContext]; p.gl = nil; }
+    p.view.layer.contents = nil;
+    if (p.surface) { CFRelease(p.surface); p.surface = NULL; }
+    if (p.back) { CFRelease(p.back); p.back = NULL; }
+    if (p.spare) { CFRelease(p.spare); p.spare = NULL; }
     p.window.delegate = nil;
     [p.window close];
     p.window = nil;
@@ -360,23 +372,198 @@ void cui__plat_gl_swap(cui_app *app) {
     [p.gl flushBuffer];
 }
 
+/* bitwarden-cui patch: the window shows an IOSurface as its layer contents.
+ * Core Animation composites an IOSurface without copying it. Two surfaces
+ * alternate (assigning a different contents object is the public way to make
+ * CA pick up new pixels); each frame copies into the back one only the rows
+ * damaged in this frame and the previous one. The stock path made a CGImage
+ * copy of the whole frame, plus CA's copy of that, on every frame (caret
+ * blink, a TOTP countdown). */
+static IOSurfaceRef cui__mac_new_surface(int w, int h) {
+    NSDictionary *props = @{
+        (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h),
+        (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+    };
+    IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    if (!s) return NULL;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFPropertyListRef pl = cs ? CGColorSpaceCopyPropertyList(cs) : NULL;
+    if (pl) { IOSurfaceSetValue(s, kIOSurfaceColorSpace, pl); CFRelease(pl); }
+    if (cs) CGColorSpaceRelease(cs);
+    return s;
+}
+
+static bool cui__mac_sized(IOSurfaceRef s, int w, int h) {
+    return s && (int)IOSurfaceGetWidth(s) == w && (int)IOSurfaceGetHeight(s) == h;
+}
+
+static void cui__mac_copy_rows(IOSurfaceRef s, const void *bgra, int stride, int x, int y, int pw, int ph) {
+    IOSurfaceLock(s, 0, NULL);
+    uint8_t *dst = IOSurfaceGetBaseAddress(s);
+    size_t dstride = IOSurfaceGetBytesPerRow(s);
+    for (int r = y; r < y + ph; r++)
+        memcpy(dst + (size_t)r * dstride + (size_t)x * 4, (const uint8_t *)bgra + (size_t)r * (size_t)stride + (size_t)x * 4, (size_t)pw * 4);
+    IOSurfaceUnlock(s, 0, NULL);
+}
+
+/* CUI_VERIFY_PRESENT=1: after each present, the front surface must equal the
+ * frame (a check of the damage bookkeeping; stderr reports differences) */
+static void cui__mac_verify(CUIPlat *p, const void *bgra, int w, int h, int stride) {
+    static int on = -1;
+    static unsigned long n = 0, bad = 0;
+    if (on < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); on = v && *v && strcmp(v, "0") != 0; }
+    if (!on || !p.surface) return;
+    IOSurfaceLock(p.surface, kIOSurfaceLockReadOnly, NULL);
+    const uint8_t *s = IOSurfaceGetBaseAddress(p.surface);
+    size_t ss = IOSurfaceGetBytesPerRow(p.surface);
+    int rows = 0;
+    for (int r = 0; r < h; r++)
+        if (memcmp(s + (size_t)r * ss, (const uint8_t *)bgra + (size_t)r * (size_t)stride, (size_t)w * 4) != 0) rows++;
+    IOSurfaceUnlock(p.surface, kIOSurfaceLockReadOnly, NULL);
+    n++;
+    if (rows) bad++;
+    if (rows || n == 1 || n % 50 == 0) fprintf(stderr, "cui present #%lu: %d stale rows (%lu bad so far)\n", n, rows, bad);
+}
+
+/* show the back surface: it becomes the front */
+static void cui__mac_flip(CUIPlat *p) {
+    IOSurfaceRef front = p.back;
+    p.back = p.surface;
+    p.surface = front;
+    if (!p.view.wantsLayer) p.view.wantsLayer = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    p.view.layer.contents = (__bridge id)p.surface;
+    p.view.layer.contentsScale = p.window.backingScaleFactor;
+    [CATransaction commit];
+}
+
 void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride) {
     CUIPlat *p = cui__p(app);
     @autoreleasepool {
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGContextRef ctx = CGBitmapContextCreate((void *)bgra, (size_t)w, (size_t)h, 8, (size_t)stride, cs,
-                                                 kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-        CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
-        if (!p.view.wantsLayer) p.view.wantsLayer = YES;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        p.view.layer.contents = (__bridge id)img;
-        p.view.layer.contentsScale = p.window.backingScaleFactor;
-        [CATransaction commit];
-        if (img) CGImageRelease(img);
-        if (ctx) CGContextRelease(ctx);
-        CGColorSpaceRelease(cs);
+        if (!cui__mac_sized(p.back, w, h)) {
+            if (p.back) CFRelease(p.back);
+            p.back = cui__mac_new_surface(w, h);
+            if (!p.back) return;
+        }
+        cui__mac_copy_rows(p.back, bgra, stride, 0, 0, w, h);
+        cui__mac_flip(p);
+        cui__mac_verify(p, bgra, w, h, stride);
+        /* the new back buffer is stale everywhere (or the wrong size) */
+        p.last_damage = CGRectMake(0, 0, w, h);
+        if (!cui__mac_sized(p.back, w, h)) { if (p.back) CFRelease(p.back); p.back = NULL; }
     }
+}
+
+bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
+    CUIPlat *p = cui__p(app);
+    if (!cui__mac_sized(p.surface, w, h)) return false;
+    if (!p.back) {
+        /* second buffer of this size: start it as a full copy */
+        p.back = cui__mac_new_surface(w, h);
+        if (!p.back) return false;
+        p.last_damage = CGRectMake(0, 0, w, h);
+    }
+    CGRect cur = CGRectIntersection(CGRectMake(x, y, pw, ph), CGRectMake(0, 0, w, h));
+    if (CGRectIsNull(cur) || CGRectIsEmpty(cur)) return true;
+    CGRect u = CGRectIntegral(CGRectUnion(cur, p.last_damage));
+    @autoreleasepool {
+        cui__mac_copy_rows(p.back, bgra, stride, (int)u.origin.x, (int)u.origin.y, (int)u.size.width, (int)u.size.height);
+        cui__mac_flip(p);
+        cui__mac_verify(p, bgra, w, h, stride);
+    }
+    p.last_damage = cur;
+    return true;
+}
+
+/* bitwarden-cui patch: the renderer draws straight into the back surface
+ * (no frame buffer of CUI's own and no copy); it keeps a record per surface
+ * of what that surface holds, so it repaints only what differs there.
+ *
+ * Right after a flip the window server may still be reading the surface
+ * that just left the screen; drawing into it then could show a half-drawn
+ * frame. Like a CAMetalLayer with two drawables, the next frame waits for
+ * it (measured while typing: freed within 0.3-4.5 ms, median 2.2 ms). Past
+ * an 8 ms budget a third surface takes over; it is released once it has
+ * gone unneeded for two seconds, and both off-screen surfaces are released
+ * two seconds after the last frame (the next frame repaints in full). */
+static void cui__mac_release(IOSurfaceRef s) { if (s) CFRelease(s); }
+
+bool cui__plat_sw_target(cui_app *app, int w, int h, void **back, int *stride, const void **front, bool *fresh) {
+    CUIPlat *p = cui__p(app);
+    static int verify = -1;
+    static unsigned long n = 0, swapped = 0, busy = 0, waited = 0;
+    if (verify < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); verify = v && *v && strcmp(v, "0") != 0; }
+    *fresh = false;
+    if (!cui__mac_sized(p.back, w, h)) {
+        cui__mac_release(p.back);
+        p.back = cui__mac_new_surface(w, h);
+        if (!p.back) return false;
+        *fresh = true;
+    } else if (IOSurfaceIsInUse(p.back)) {
+        waited++;
+        double t0 = cui__plat_now();
+        while (IOSurfaceIsInUse(p.back) && cui__plat_now() - t0 < 0.008) usleep(200);
+    }
+    if (IOSurfaceIsInUse(p.back)) {
+        bool created = false;
+        if (!cui__mac_sized(p.spare, w, h)) {
+            cui__mac_release(p.spare);
+            p.spare = cui__mac_new_surface(w, h);
+            created = p.spare != NULL;
+        }
+        if (p.spare && !IOSurfaceIsInUse(p.spare)) {
+            IOSurfaceRef t = p.back;
+            *fresh = created;
+            p.back = p.spare;
+            p.spare = t;
+            swapped++;
+            unsigned long taken = ++p.spare_taken;
+            __weak CUIPlat *weak = p;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                CUIPlat *q = weak;
+                if (!q || q.spare_taken != taken) return;   /* needed again since */
+                cui__mac_release(q.spare); q.spare = NULL;
+            });
+        }
+    }
+    if (verify) {
+        n++;
+        bool in_use = IOSurfaceIsInUse(p.back);
+        if (in_use) busy++;
+        if (in_use || n % 50 == 0)
+            fprintf(stderr, "cui target #%lu: back surface %s (%lu waited for, %lu taken over by the spare, %lu drawn in use)\n", n, in_use ? "IN USE" : "free", waited, swapped, busy);
+    }
+    if (IOSurfaceLock(p.back, 0, NULL) != kIOReturnSuccess) return false;
+    *back = IOSurfaceGetBaseAddress(p.back);
+    *stride = (int)IOSurfaceGetBytesPerRow(p.back);
+    *front = cui__mac_sized(p.surface, w, h) && (int)IOSurfaceGetBytesPerRow(p.surface) == *stride
+                 ? IOSurfaceGetBaseAddress(p.surface) : NULL;
+    return true;
+}
+
+void cui__plat_sw_target_done(cui_app *app, bool show) {
+    CUIPlat *p = cui__p(app);
+    IOSurfaceUnlock(p.back, 0, NULL);
+    if (show) {
+        @autoreleasepool { cui__mac_flip(p); }
+        /* the surface now at the back is the previous frame, or the wrong size */
+        if (!cui__mac_sized(p.back, (int)IOSurfaceGetWidth(p.surface), (int)IOSurfaceGetHeight(p.surface))) {
+            cui__mac_release(p.back);
+            p.back = NULL;
+        }
+    }
+    unsigned long frame = ++p.frames;
+    __weak CUIPlat *weak = p;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CUIPlat *q = weak;
+        if (!q || q.frames != frame) return;   /* drawn since */
+        const char *v = getenv("CUI_VERIFY_PRESENT");
+        if (v && *v && strcmp(v, "0") != 0 && (q.back || q.spare))
+            fprintf(stderr, "cui idle: released %d off-screen surface(s)\n", (q.back != NULL) + (q.spare != NULL));
+        cui__mac_release(q.back); q.back = NULL;
+        cui__mac_release(q.spare); q.spare = NULL;
+    });
 }
 
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h) {
@@ -419,11 +606,6 @@ void cui__plat_wait(cui_app *app, double timeout) {
 }
 
 #pragma clang diagnostic pop
-
-bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
-    (void)app; (void)bgra; (void)w; (void)h; (void)stride; (void)x; (void)y; (void)pw; (void)ph;
-    return false;   /* the whole buffer is shown each time */
-}
 
 double cui__plat_refresh_hz(cui_app *app) {
     NSScreen *s = cui__p(app).window.screen;

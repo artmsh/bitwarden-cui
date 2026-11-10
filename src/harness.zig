@@ -5,6 +5,7 @@
 //!   bwcui-harness shots   <out-dir>   < master-password     screenshots of every screen
 //!   bwcui-harness memscan <out-dir>   < master-password     secrets left in memory after lock
 //!   bwcui-harness rw      <out-dir>   < master-password     read and write items through the window
+//!   bwcui-harness autolock <out-dir>  < master-password     the 1-minute vault timeout, in real time
 //!
 //! rw clicks and types through CUI's input API at the places the UI code
 //! marked (cuix.mark), on a private pasteboard: copies the GitHub item's
@@ -35,6 +36,10 @@ var app: *App = undefined;
 var out_dir: []const u8 = "";
 var io: std.Io = undefined;
 
+/// CUI's own present step (internal to its app loop): renders the frame into
+/// the hidden window's surfaces as the real app does every frame.
+extern fn cui__app_render(app: *c.cui_app) void;
+
 fn step() void {
     c.harness_pump();
     probe.frame += 1;
@@ -42,6 +47,7 @@ fn step() void {
     c.cui_begin_frame(ui, 1.0 / 60.0);
     app.frame(ui);
     c.cui_end_frame(ui);
+    cui__app_render(capp);
 }
 
 fn frames(n: usize) void {
@@ -154,9 +160,13 @@ fn readPassword() Masked {
 
 fn unlock(pw: *const Masked) bool {
     pw.typeIn();
+    const typed = std.mem.sliceTo(&app.lock.password, 0).len;
     key(c.CUI_KEY_ENTER, 0);
     if (!waitIdle(60)) return false;
-    return app.screen == .vault;
+    if (app.screen == .vault) return true;
+    // what the window had: the field's length (not its contents) and its message
+    std.debug.print("harness: unlock: typed {d} of {d} bytes, error: {s}\n", .{ typed, pw.len, if (app.lock.err.buf[0] != 0) std.mem.sliceTo(&app.lock.err.buf, 0) else "-" });
+    return false;
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -235,10 +245,29 @@ pub fn main(init: std.process.Init) !void {
         key(c.CUI_KEY_L, c.CUI_MOD_SUPER);
         _ = waitIdle(10);
         shot("09-locked.png");
+        // window resized and back: new surfaces, possibly at a freed one's address
+        const h0 = H;
+        for ([_]u32{ 600, h0, 640, h0 }) |h| {
+            H = h;
+            frames(5);
+        }
+        shot("10-resized.png");
+        // idle: the window releases its off-screen surfaces after 2 s; the
+        // next frames draw into new ones (possibly at a released address)
+        for (0..2) |_| {
+            const end = bootMs() + 2600;
+            while (bootMs() < end) {
+                c.harness_pump();
+                sleepMs(50);
+            }
+            key(c.CUI_KEY_TAB, 0);
+            frames(5);
+        }
         return;
     }
 
     if (std.mem.eql(u8, mode, "rw")) return readWrite(&pw);
+    if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
 
     if (std.mem.eql(u8, mode, "memscan")) {
         var failures: u32 = 0;
@@ -531,4 +560,41 @@ noinline fn deriveTransient(held: *Held, pw: *const Masked, ses: *core.session.S
         held.add(d[d.len -| 64..], "RSA private exponent (tail)", false);
     };
     secure.scrubStack(1024 * 1024);
+}
+
+fn bootMs() i64 {
+    return std.Io.Clock.boot.now(io).toMilliseconds();
+}
+
+/// Frames at ~10/s for `ms`; the time the vault locked, if it did.
+fn runFor(ms: i64) ?i64 {
+    const end = bootMs() + ms;
+    while (bootMs() < end) {
+        step();
+        if (app.screen == .locked) return bootMs();
+        sleepMs(100);
+    }
+    return null;
+}
+
+/// Bitwarden's vault timeout counts time since the last key press, click or
+/// scroll in the app, not system-wide idleness: activity in the window
+/// postpones the lock, and the lock comes a timeout after that activity
+/// (synthetic input here leaves the Mac's own idle counter alone).
+fn autoLock(pw: *const Masked) void {
+    app.settings.lock_minutes = 1; // in memory only
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+    const opened = bootMs();
+    if (runFor(40_000)) |_| return fail("locked within 40 s of unlocking");
+    // activity in the window: a scroll over the item list
+    c.cui_input_mouse_move(ui, 300, 300);
+    c.cui_input_scroll(ui, 0, -1);
+    const active = bootMs();
+    if (runFor(40_000)) |_| return fail("locked 40 s after activity (80 s after unlocking)");
+    const locked = runFor(30_000) orelse return fail("still unlocked 70 s after the last activity");
+    const after = locked - active;
+    std.debug.print("autolock: unlocked at 0 s, activity at {d} ms, locked at {d} ms ({d} ms after the activity)\n", .{ active - opened, locked - opened, after });
+    if (after < 60_000 or after > 62_000) return failf("locked {d} ms after the activity, not 60-62 s", .{after});
+    std.debug.print("autolock: ok\n", .{});
 }

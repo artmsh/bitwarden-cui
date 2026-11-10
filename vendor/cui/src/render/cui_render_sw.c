@@ -26,6 +26,9 @@ typedef struct cui__sw_tex {
 } cui__sw_tex;
 
 #define CUI__SW_TILE 64
+/* bitwarden-cui patch: buffers the renderer remembers the contents of (the
+ * window's three surfaces and a screenshot buffer) */
+#define CUI__SW_SLOTS 4
 
 struct cui_sw_renderer {
     cui__sw_tex *tex;
@@ -33,9 +36,18 @@ struct cui_sw_renderer {
     int threads;
     /* incremental: repaint only the tiles whose triangles changed since the last frame */
     bool incremental;
-    const void *last_px; int last_w, last_h, last_stride; cui_sw_format last_fmt;
-    uint64_t *tiles, *prev; int tiles_cap;
+    uint64_t *tiles; int tiles_cap;
     uint8_t *force;                        /* tiles that sample a part of a texture that changed */
+    /* bitwarden-cui patch: one record per target buffer (a double-buffered window
+     * alternates between two), so drawing into a buffer repaints exactly the tiles
+     * that differ from what that buffer holds, however many frames old it is */
+    struct cui__sw_slot {
+        const void *px; int w, h, stride; cui_sw_format fmt;
+        uint64_t *prev;                    /* tile hashes of what the buffer holds */
+        uint8_t *pend;                     /* tiles forced while other buffers were drawn */
+        bool valid; unsigned long used;
+    } slot[CUI__SW_SLOTS];
+    unsigned long frame_no;
     int damage[4];                         /* x0, y0, x1, y1 of the last frame's repaint */
     /* texture parts written since the last frame: triangles sampling them are drawn again
      * (new glyphs go to unused parts, so text already on screen stays put) */
@@ -138,13 +150,47 @@ void cui_sw_destroy(cui_sw_renderer *r) {
     for (int i = 0; i < r->tex_count; i++) free(r->tex[i].data);
     free(r->tex);
     free(r->tiles);
-    free(r->prev);
     free(r->force);
+    for (int i = 0; i < CUI__SW_SLOTS; i++) { free(r->slot[i].prev); free(r->slot[i].pend); }
     free(r);
 }
 
 void cui_sw_set_threads(cui_sw_renderer *r, int threads) { r->threads = threads < 1 ? 1 : (threads > 32 ? 32 : threads); }
-void cui_sw_set_incremental(cui_sw_renderer *r, bool on) { if (r) { r->incremental = on; r->last_px = NULL; } }
+void cui_sw_set_incremental(cui_sw_renderer *r, bool on) { if (r) { r->incremental = on; for (int i = 0; i < CUI__SW_SLOTS; i++) r->slot[i].valid = false; } }
+
+static void cui__sw_paint_rect(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt,
+                               int x0, int y0, int x1, int y1);
+
+/* bitwarden-cui patch: whether `pixels` holds the frame last rendered (into
+ * any buffer): its record matches the latest tile hashes and owes no forced tiles */
+bool cui_sw_target_current(const cui_sw_renderer *r, const void *pixels, int width, int height, int stride, cui_sw_format fmt) {
+    if (!r || !r->incremental || !r->tiles || !pixels) return false;
+    int nt = ((width + CUI__SW_TILE - 1) / CUI__SW_TILE) * ((height + CUI__SW_TILE - 1) / CUI__SW_TILE);
+    if (nt > r->tiles_cap) return false;
+    for (int i = 0; i < CUI__SW_SLOTS; i++) {
+        const struct cui__sw_slot *c = &r->slot[i];
+        if (!c->valid || c->px != pixels || c->w != width || c->h != height || c->stride != stride || c->fmt != fmt) continue;
+        if (memcmp(c->prev, r->tiles, sizeof(uint64_t) * (size_t)nt) != 0) return false;
+        for (int k = 0; k < nt; k++) if (c->pend[k]) return false;
+        return true;
+    }
+    return false;
+}
+
+/* bitwarden-cui patch: `pixels` was (re)allocated and holds nothing drawn */
+void cui_sw_forget(cui_sw_renderer *r, const void *pixels) {
+    if (!r) return;
+    for (int i = 0; i < CUI__SW_SLOTS; i++) if (r->slot[i].px == pixels) r->slot[i].valid = false;
+}
+
+/* bitwarden-cui patch: paint the whole frame into `pixels`, leaving the
+ * incremental state alone (a reference to check incremental output against) */
+void cui_sw_render_reference(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt) {
+    if (!r || !dd || !pixels) return;
+    int d[4] = { r->damage[0], r->damage[1], r->damage[2], r->damage[3] };
+    cui__sw_paint_rect(r, dd, pixels, width, height, stride, fmt, 0, 0, width, height);
+    for (int i = 0; i < 4; i++) r->damage[i] = d[i];
+}
 bool cui_sw_last_damage(const cui_sw_renderer *r, int *x, int *y, int *w, int *h) {
     if (!r) return false;
     if (x) *x = r->damage[0];
@@ -677,21 +723,43 @@ void cui_sw_render(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, in
         return;
     }
     int tw = (width + CUI__SW_TILE - 1) / CUI__SW_TILE, th = (height + CUI__SW_TILE - 1) / CUI__SW_TILE;
-    if (tw * th > r->tiles_cap) {
-        free(r->tiles); free(r->prev); free(r->force);
-        r->tiles_cap = tw * th;
-        r->tiles = malloc(sizeof(uint64_t) * (size_t)r->tiles_cap);
-        r->prev = malloc(sizeof(uint64_t) * (size_t)r->tiles_cap);
-        r->force = malloc((size_t)r->tiles_cap);
-        r->last_px = NULL;
-        if (!r->tiles || !r->prev || !r->force) {
-            free(r->tiles); free(r->prev); free(r->force); r->tiles = r->prev = NULL; r->force = NULL; r->tiles_cap = 0;
+    int nt = tw * th;
+    if (nt > r->tiles_cap) {
+        free(r->tiles); free(r->force);
+        r->tiles = malloc(sizeof(uint64_t) * (size_t)nt);
+        r->force = malloc((size_t)nt);
+        bool ok = r->tiles && r->force;
+        for (int i = 0; i < CUI__SW_SLOTS; i++) {
+            free(r->slot[i].prev); free(r->slot[i].pend);
+            r->slot[i].prev = malloc(sizeof(uint64_t) * (size_t)nt);
+            r->slot[i].pend = malloc((size_t)nt);
+            r->slot[i].valid = false;
+            ok = ok && r->slot[i].prev && r->slot[i].pend;
+        }
+        r->tiles_cap = nt;
+        if (!ok) {
+            free(r->tiles); free(r->force); r->tiles = NULL; r->force = NULL; r->tiles_cap = 0;
+            for (int i = 0; i < CUI__SW_SLOTS; i++) { free(r->slot[i].prev); free(r->slot[i].pend); r->slot[i].prev = NULL; r->slot[i].pend = NULL; }
             r->incremental = false; cui_sw_render(r, dd, pixels, width, height, stride, fmt); return;
         }
     }
     cui__sw_tile_hashes(r, dd, r->tiles, r->force, tw, th);
-    bool full = pixels != r->last_px || width != r->last_w || height != r->last_h || stride != r->last_stride || fmt != r->last_fmt || r->changed_overflow;
-    r->last_px = pixels; r->last_w = width; r->last_h = height; r->last_stride = stride; r->last_fmt = fmt;
+    /* the record of this buffer; a buffer not seen (or reshaped) gets the least recently used one */
+    struct cui__sw_slot *s = NULL;
+    for (int i = 0; i < CUI__SW_SLOTS && !s; i++) {
+        struct cui__sw_slot *c = &r->slot[i];
+        if (c->valid && c->px == pixels && c->w == width && c->h == height && c->stride == stride && c->fmt == fmt) s = c;
+    }
+    bool full = r->changed_overflow;
+    if (!s) {
+        s = &r->slot[0];
+        for (int i = 1; i < CUI__SW_SLOTS; i++)
+            if (!r->slot[i].valid ? s->valid : (s->valid && r->slot[i].used < s->used)) s = &r->slot[i];
+        s->px = pixels; s->w = width; s->h = height; s->stride = stride; s->fmt = fmt;
+        full = true;
+    }
+    s->used = ++r->frame_no;
+    bool overflow = r->changed_overflow;
     r->nchanged = 0; r->changed_overflow = false;
     r->damage[0] = width; r->damage[1] = height; r->damage[2] = 0; r->damage[3] = 0;
     if (full) {
@@ -699,10 +767,13 @@ void cui_sw_render(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, in
         r->damage[0] = 0; r->damage[1] = 0; r->damage[2] = width; r->damage[3] = height;
     } else {
         /* one span of changed tiles per tile row; rows with overlapping spans are joined */
-        int rx0 = 0, rx1 = 0, ry0 = -1, ry1 = 0, dirty_tiles = 0;
+        int rx0 = 0, rx1 = 0, ry0 = -1, ry1 = 0;
         for (int ty = 0; ty <= th; ty++) {
             int a = -1, b = -1;
-            if (ty < th) for (int tx = 0; tx < tw; tx++) if (r->tiles[ty * tw + tx] != r->prev[ty * tw + tx] || r->force[ty * tw + tx]) { if (a < 0) a = tx; b = tx; dirty_tiles++; }
+            if (ty < th) for (int tx = 0; tx < tw; tx++) {
+                int k = ty * tw + tx;
+                if (r->tiles[k] != s->prev[k] || r->force[k] || s->pend[k]) { if (a < 0) a = tx; b = tx; }
+            }
             if (a >= 0 && ry0 >= 0 && a <= rx1 && b >= rx0 - 1) { rx0 = CUI_MIN(rx0, a); rx1 = CUI_MAX(rx1, b); ry1 = ty; continue; }
             if (ry0 >= 0) {   /* paint the rectangle so far */
                 int x0 = rx0 * CUI__SW_TILE, y0 = ry0 * CUI__SW_TILE, x1 = CUI_MIN(width, (rx1 + 1) * CUI__SW_TILE), y1 = CUI_MIN(height, (ry1 + 1) * CUI__SW_TILE);
@@ -713,9 +784,18 @@ void cui_sw_render(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, in
             }
             if (a >= 0) { rx0 = a; rx1 = b; ry0 = ry1 = ty; }
         }
-        (void)dirty_tiles;
     }
-    uint64_t *t = r->prev; r->prev = r->tiles; r->tiles = t;
+    memcpy(s->prev, r->tiles, sizeof(uint64_t) * (size_t)nt);
+    memset(s->pend, 0, (size_t)nt);
+    s->valid = true;
+    /* the other buffers still show the texture parts that changed now */
+    for (int i = 0; i < CUI__SW_SLOTS; i++) {
+        struct cui__sw_slot *o = &r->slot[i];
+        if (o == s || !o->valid) continue;
+        /* a buffer of another shape has another tile grid */
+        if (overflow || o->w != width || o->h != height) { o->valid = false; continue; }
+        for (int k = 0; k < nt; k++) o->pend[k] |= r->force[k];
+    }
 }
 
 /* ---- PNG writer ---- */

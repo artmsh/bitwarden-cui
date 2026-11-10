@@ -169,7 +169,7 @@ pub fn settings(app: *App, ui: x.Ui) void {
 
     x.caption(ui, "Security");
     var li = indexIn(&lock_values, s.lock_minutes);
-    if (x.select(ui, "lock", &lock_labels, &li, x.o(c.cui_select_opts, .{ .label = "Lock after the Mac is idle for", .width = x.fill }))) {
+    if (x.select(ui, "lock", &lock_labels, &li, x.o(c.cui_select_opts, .{ .label = "Lock when this window has not been used for", .width = x.fill }))) {
         s.lock_minutes = lock_values[@intCast(li)];
         changed = true;
     }

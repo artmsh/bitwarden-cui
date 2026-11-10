@@ -1,6 +1,9 @@
 /* The shared app loop: renderer selection, frame pacing, event driven
  * sleeping and screenshots. Backends supply windows and events. */
 #include "cui_platform.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static cui_app *cui__current_app;
 static void cui__app_set_clip(void *user, const char *utf8);
@@ -158,6 +161,38 @@ void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
     if (app->clipboard) memcpy(app->clipboard, utf8, n + 1);
 }
 
+/* bitwarden-cui patch: CUI_VERIFY_PRESENT=1 also renders every frame in full
+ * into a scratch buffer and compares the incremental result with it (and the
+ * buffer left on screen, when it is not replaced) */
+static int cui__app_rows_differ(const uint8_t *a, int astride, const uint8_t *b, int w, int h) {
+    int rows = 0;
+    for (int r = 0; r < h; r++)
+        if (memcmp(a + (size_t)r * (size_t)astride, b + (size_t)r * (size_t)w * 4, (size_t)w * 4) != 0) rows++;
+    return rows;
+}
+static void cui__app_verify(cui_app *app, const cui_draw_data *dd, const void *back, const void *front, int w, int h, int stride) {
+    static int on = -1;
+    static unsigned long n = 0, bad = 0, shown = 0;
+    static int lw = 0, lh = 0;
+    static uint8_t *ref = NULL;
+    static size_t ref_cap = 0;
+    if (on < 0) { const char *v = getenv("CUI_VERIFY_PRESENT"); on = v && *v && strcmp(v, "0") != 0; }
+    if (!on) return;
+    size_t need = (size_t)w * (size_t)h * 4;
+    if (need > ref_cap) { free(ref); ref = malloc(need); ref_cap = ref ? need : 0; }
+    if (!ref) return;
+    cui_sw_render_reference(app->sw, dd, ref, w, h, w * 4, CUI_SW_BGRA);
+    int rb = cui__app_rows_differ(back, stride, ref, w, h);
+    int rf = front ? cui__app_rows_differ(front, stride, ref, w, h) : 0;
+    n++;
+    if (rb || rf) bad++;
+    if (!front) shown++;
+    if (rb || rf || n == 1 || n % 50 == 0 || w != lw || h != lh)
+        fprintf(stderr, "cui frame #%lu (%dx%d, %s): %d back rows, %d front rows differ from a full render (%lu shown, %lu bad so far)\n",
+                n, w, h, front ? "kept" : "shown", rb, rf, shown, bad);
+    lw = w; lh = h;
+}
+
 void cui__app_render(cui_app *app) {
     if (app->in_frame) {
         cui_end_frame(app->ui);
@@ -170,6 +205,21 @@ void cui__app_render(cui_app *app) {
         cui_gl_render(app->gl, dd, true);
         cui__plat_gl_swap(app);
     } else {
+        void *back; const void *front; int bstride; bool fresh = false;
+        if (cui__plat_sw_target(app, w, h, &back, &bstride, &front, &fresh)) {
+            /* bitwarden-cui patch: draw straight into the platform's back buffer */
+            if (app->sw_pixels) { free(app->sw_pixels); app->sw_pixels = NULL; app->sw_w = app->sw_h = 0; }
+            if (fresh) cui_sw_forget(app->sw, back);
+            cui_sw_render(app->sw, dd, back, w, h, bstride, CUI_SW_BGRA);
+            bool show = app->force_present || !app->presented_once || !front ||
+                        !cui_sw_target_current(app->sw, front, w, h, bstride, CUI_SW_BGRA);
+            cui__app_verify(app, dd, back, show ? NULL : front, w, h, bstride);
+            cui__plat_sw_target_done(app, show);
+            app->force_present = false;
+            app->presented_once = true;
+            app->last_present = cui__plat_now();
+            return;
+        }
         if (w != app->sw_w || h != app->sw_h) {
             free(app->sw_pixels);
             app->sw_pixels = malloc((size_t)w * (size_t)h * 4);

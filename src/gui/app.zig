@@ -61,6 +61,10 @@ pub const App = struct {
 
     want_sync: bool = false,
     last_sync_ms: i64 = 0,
+    /// auto-lock: boot-clock time of the last activity in the window, and
+    /// CUI's input counter as last seen
+    last_active_ms: i64 = 0,
+    input_serial: c_ulong = 0,
     cjk_loaded: bool = false,
     /// a dialog was open last frame (a dialog opening takes the toast down)
     modal_open: bool = false,
@@ -283,6 +287,7 @@ pub const App = struct {
             .unlock => {
                 if (r.ok) {
                     self.lock.clear();
+                    self.markActive();
                     self.screen = .vault;
                     self.vault.reset();
                     self.want_sync = true;
@@ -341,6 +346,7 @@ pub const App = struct {
         self.settings.save(&self.store) catch {};
         self.login.clearSecrets();
         self.tf.end(self);
+        self.markActive();
         self.screen = .vault;
         self.vault.reset();
         self.last_sync_ms = core.session.unixMs();
@@ -395,15 +401,32 @@ pub const App = struct {
         if (ev != 0 and self.settings.lock_on_sleep) self.lockNow();
     }
 
+    /// A clock that keeps counting while the Mac sleeps.
+    fn nowMs(self: *App) i64 {
+        return std.Io.Clock.boot.now(self.io).toMilliseconds();
+    }
+
+    /// The vault was just opened, or the user did something in the window.
+    fn markActive(self: *App) void {
+        self.last_active_ms = self.nowMs();
+    }
+
+    /// Bitwarden's vault timeout: minutes since the last key press, click or
+    /// scroll in this window (or the unlock), whatever else the Mac is doing.
     fn autoLock(self: *App, ui: x.Ui) void {
+        const serial = c.cui_input_serial(ui);
+        if (serial != self.input_serial) {
+            self.input_serial = serial;
+            self.markActive();
+        }
         if (self.settings.lock_minutes == 0) return;
-        const limit: f64 = @as(f64, @floatFromInt(self.settings.lock_minutes)) * 60.0;
-        const idle = c.bwp_system_idle_seconds();
-        if (idle >= limit) {
+        const limit_ms: i64 = @as(i64, self.settings.lock_minutes) * 60_000;
+        const quiet = self.nowMs() - self.last_active_ms;
+        if (quiet >= limit_ms) {
             self.lockNow();
             return;
         }
-        c.cui_request_wakeup(ui, @floatCast(@max(1.0, limit - idle + 0.5)));
+        c.cui_request_wakeup(ui, @floatFromInt(@divFloor(limit_ms - quiet, 1000) + 1));
     }
 
     /// Glyphs the embedded fonts lack: CJK from a system font, mapped (not

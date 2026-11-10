@@ -169,7 +169,18 @@ pub fn build(b: *std.Build) void {
     });
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
-    b.step("test", "Run unit tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&run_tests.step);
+
+    // the patched software renderer's per-buffer bookkeeping (C)
+    const sw_test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    sw_test_mod.addCSourceFile(.{ .file = b.path("tests/c/sw_targets.c"), .flags = &.{"-std=c99"} });
+    sw_test_mod.addIncludePath(b.path("vendor/cui/include"));
+    addSdk(sw_test_mod, b, sdk_include, sdk_frameworks, sdk_lib);
+    sw_test_mod.linkLibrary(cui_lib);
+    linkFrameworks(sw_test_mod);
+    const sw_test = b.addExecutable(.{ .name = "sw-targets-test", .root_module = sw_test_mod });
+    test_step.dependOn(&b.addRunArtifact(sw_test).step);
 }
 
 fn addSdk(m: *std.Build.Module, b: *std.Build, include: []const u8, frameworks: []const u8, lib: []const u8) void {
@@ -187,6 +198,7 @@ fn linkFrameworks(m: *std.Build.Module) void {
     m.linkFramework("Carbon", .{}); // Secure Event Input
     m.linkFramework("AuthenticationServices", .{}); // WebAuthn / Duo browser session
     m.linkFramework("QuartzCore", .{});
+    m.linkFramework("IOSurface", .{});
     m.linkFramework("CoreText", .{}); // emoji glyphs
     m.linkFramework("OpenGL", .{});
     m.linkSystemLibrary("objc", .{});

@@ -53,10 +53,6 @@ void bwp_init(void *nswindow) {
 
 uint32_t bwp_take_events(void) { return atomic_exchange(&g_events, 0); }
 
-double bwp_system_idle_seconds(void) {
-    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
-}
-
 void bwp_wake(void) {
     /* NSApplication -postEvent:atStart: may be called from any thread */
     NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
