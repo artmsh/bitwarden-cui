@@ -348,6 +348,10 @@ pub fn lockScreen(app: *App, ui: x.Ui) void {
     brand(ui, "Your vault is locked", app.zf("{s}\n{s}", .{ std.mem.sliceTo(&app.email, 0), hostOf(std.mem.sliceTo(&app.server, 0)) }));
     var submit = false;
     if (x.input(ui, "unlock", &k.password, x.o(c.cui_input_opts, .{ .label = "Master password", .password = true, .autofocus = true, .icon = c.CUI_ICON_LOCK })) & c.CUI_SUBMITTED != 0) submit = true;
+    if (app.bench_submit) {
+        app.bench_submit = false;
+        submit = true;
+    }
     if (k.err.get()) |e| x.alert(ui, "Unlock failed", e, c.CUI_TONE_DANGER);
     if (x.button(ui, "Unlock", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .full_width = true, .size = c.CUI_SIZE_LG, .loading = unlocking, .disabled = busy and !unlocking }))) submit = true;
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .justify = c.CUI_JUSTIFY_CENTER }));

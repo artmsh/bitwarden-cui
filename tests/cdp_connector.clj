@@ -11,6 +11,10 @@
 ;;
 ;;   cred.json: {"rpId": "...", "credentialId": "<b64>", "privateKey": "<b64 PKCS#8>"}
 ;;
+;; The key's signature counter starts at the current Unix time: a server
+;; refuses a counter that did not grow since the key's last use, whichever
+;; client (this script, tests/bench/bw_desktop_login.clj) used it.
+;;
 ;; Chrome runs on a throwaway profile; the navigation to bitwarden:// is
 ;; captured from CDP events and the browser is closed before anything could
 ;; offer it to LaunchServices (headless Chrome has no external-protocol UI).
@@ -90,7 +94,7 @@
                                                  :isUserVerified true :automaticPresenceSimulation true}}))]
       (cmd "WebAuthn.addCredential" {:authenticatorId auth
                                      :credential {:credentialId (:credentialId cred) :isResidentCredential false
-                                                  :rpId (:rpId cred) :privateKey (:privateKey cred) :signCount 1}})))
+                                                  :rpId (:rpId cred) :privateKey (:privateKey cred) :signCount (quot (System/currentTimeMillis) 1000)}})))
     (cmd "Page.navigate" {:url url})
     (if-not cred
      ;; Duo leg: the redirect connector navigates on its own

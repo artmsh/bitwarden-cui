@@ -64,6 +64,8 @@ pub const App = struct {
     /// auto-lock: boot-clock time of the last activity in the window, and
     /// CUI's input counter as last seen
     last_active_ms: i64 = 0,
+    /// benchmark builds: submit the lock screen once (see main.benchUnlock)
+    bench_submit: bool = false,
     input_serial: c_ulong = 0,
     cjk_loaded: bool = false,
     /// a dialog was open last frame (a dialog opening takes the toast down)

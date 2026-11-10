@@ -220,6 +220,13 @@ pub fn main(init: std.process.Init) !void {
                 app.vault.select(cph.id);
                 break;
             };
+            // a code mid-period, so every capture shows the countdown alike
+            while (true) {
+                const left = 30 - @mod(std.Io.Clock.real.now(io).toSeconds(), 30);
+                if (left >= 18 and left <= 24) break;
+                step();
+                sleepMs(200);
+            }
             frames(30);
             shot("04-login-item.png");
             app.vault.filter = .trash;

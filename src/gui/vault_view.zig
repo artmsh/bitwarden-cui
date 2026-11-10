@@ -769,12 +769,40 @@ fn totpRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher) void {
         // "123456" -> "123 456"
         const shown = if (code.len == 6) app.zf("{s} {s}", .{ code[0..3], code[3..6] }) else app.z(code);
         labelValue(app, ui, "Verification code (TOTP)", std.mem.span(shown), true);
-        c.cui_progress_ring(ui, app.zf("{d}", .{left}), @as(f32, @floatFromInt(left)) / 30.0, 30);
+        countdown(ui, left, 30);
         c.cui_request_wakeup(ui, 1.0);
     } else {
         labelValue(app, ui, "Authenticator key", "Invalid authenticator key", false);
     }
     if (x.hit(ui, "detail.copy.totp", x.iconButton(ui, c.CUI_ICON_COPY, "Copy verification code", .{}))) requestSecret(app, cph, .copy_totp);
+}
+
+/// The TOTP countdown: a ring that empties over the period with the seconds
+/// left in the middle (CUI's progress ring prints a percentage plus a
+/// caption, which do not fit at this size).
+const Countdown = extern struct { left: u32, period: u32 };
+
+fn countdown(ui: x.Ui, left: u32, period: u32) void {
+    const d: Countdown = .{ .left = left, .period = @max(period, 1) };
+    _ = c.cui_canvas(ui, "totp-countdown", x.px(30), x.px(30), paintCountdown, &d, @sizeOf(Countdown));
+}
+
+fn paintCountdown(ui: ?*c.cui_ctx, r: c.cui_rect, user: ?*anyopaque) callconv(.c) void {
+    const d: *const Countdown = @ptrCast(@alignCast(user.?));
+    const size = @min(r.w, r.h);
+    const center: c.cui_vec2 = .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2 };
+    const thick: f32 = 3;
+    const rad = size / 2 - thick / 2 - 0.5;
+    const tau = 2 * std.math.pi;
+    c.cui_draw_arc(ui, center, rad, 0, tau, thick, x.tok(c.CUI_TOKEN_CONTROL_TRACK));
+    const frac = @as(f32, @floatFromInt(@min(d.left, d.period))) / @as(f32, @floatFromInt(d.period));
+    const col = if (d.left <= 5) x.danger else x.tok(c.CUI_TOKEN_CONTROL_ON);
+    if (frac > 0) c.cui_draw_arc(ui, center, rad, -std.math.pi / 2.0, -std.math.pi / 2.0 + tau * frac, thick, col);
+    var buf: [8]u8 = undefined;
+    const t = std.fmt.bufPrint(&buf, "{d}", .{d.left}) catch return;
+    const fs: f32 = 11;
+    const m = c.cui_measure_text(ui, c.CUI_FONT_BODY, fs, t.ptr, @intCast(t.len));
+    c.cui_draw_text(ui, c.CUI_FONT_BODY, fs, .{ .x = center.x - m.width / 2, .y = center.y - m.line_height / 2 }, x.secondary, t.ptr, @intCast(t.len));
 }
 
 fn customRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher, f: vault.CustomField, i: u8) void {

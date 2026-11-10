@@ -94,6 +94,12 @@ pub fn build(b: *std.Build) void {
     });
     app_mod.addImport("core", core_mod);
     app_mod.addImport("c", c_mod);
+    // Benchmarks only (never in a release): with BWCUI_BENCH_UNLOCK=1 the app
+    // reads the master password from stdin and submits the lock screen once,
+    // so a locked account can be opened in the real window without typing.
+    const opts = b.addOptions();
+    opts.addOption(bool, "bench_unlock", b.option(bool, "bench-unlock", "Benchmark build: unlock from stdin (BWCUI_BENCH_UNLOCK=1)") orelse false);
+    app_mod.addOptions("build_options", opts);
     app_mod.addCSourceFile(.{ .file = b.path("src/platform/macos.m"), .flags = &shim_flags });
     app_mod.addIncludePath(b.path("src/platform"));
     app_mod.addIncludePath(b.path("vendor/cui/include"));
