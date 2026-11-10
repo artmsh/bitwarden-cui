@@ -2,3 +2,6 @@
 zig-out/
 /tmp/
 *.dSYM
+__pycache__/
+*.pyc
+.DS_Store

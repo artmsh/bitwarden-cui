@@ -1,0 +1,295 @@
+#import <AppKit/AppKit.h>
+#import <AuthenticationServices/AuthenticationServices.h>
+#import <Carbon/Carbon.h>
+#import <CoreText/CoreText.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include "macos.h"
+
+static void wipe(void *p, size_t n) {
+    static void *(*const volatile set)(void *, int, size_t) = memset;
+    if (p && n) set(p, 0, n);
+}
+
+/* ---------------- window, notifications ---------------- */
+
+static NSWindow *g_window;
+static _Atomic uint32_t g_events;
+
+@interface BWPObserver : NSObject <ASWebAuthenticationPresentationContextProviding>
+@end
+@implementation BWPObserver
+- (void)note:(uint32_t)ev { atomic_fetch_or(&g_events, ev); bwp_wake(); }
+- (void)willSleep:(NSNotification *)n { (void)n; [self note:BWP_EV_SLEEP]; }
+- (void)screenLocked:(NSNotification *)n { (void)n; [self note:BWP_EV_SCREEN_LOCKED]; }
+- (void)sessionResigned:(NSNotification *)n { (void)n; [self note:BWP_EV_SESSION_RESIGNED]; }
+- (void)resignedKey:(NSNotification *)n { (void)n; bwp_secure_input(false); }
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)s {
+    (void)s;
+    return g_window;
+}
+@end
+
+static BWPObserver *g_observer;
+
+void bwp_init(void *nswindow) {
+    g_window = (__bridge NSWindow *)nswindow;
+    if (g_observer) return;
+    g_observer = [BWPObserver new];
+    NSNotificationCenter *ws = [[NSWorkspace sharedWorkspace] notificationCenter];
+    [ws addObserver:g_observer selector:@selector(willSleep:) name:NSWorkspaceWillSleepNotification object:nil];
+    [ws addObserver:g_observer selector:@selector(sessionResigned:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
+    [[NSDistributedNotificationCenter defaultCenter] addObserver:g_observer selector:@selector(screenLocked:)
+                                                            name:@"com.apple.screenIsLocked" object:nil];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:g_window];
+    [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSApplicationDidResignActiveNotification object:nil];
+}
+
+uint32_t bwp_take_events(void) { return atomic_exchange(&g_events, 0); }
+
+double bwp_system_idle_seconds(void) {
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+}
+
+void bwp_wake(void) {
+    /* NSApplication -postEvent:atStart: may be called from any thread */
+    NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
+                                   timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+    [NSApp postEvent:e atStart:NO];
+}
+
+/* ---------------- secure event input ---------------- */
+
+static bool g_secure;
+
+void bwp_secure_input(bool on) {
+    /* only while our window has the keyboard: secure input is system-wide */
+    on = on && g_window && g_window.isKeyWindow && NSApp.isActive;
+    if (on == g_secure) return;
+    g_secure = on;
+    if (on) EnableSecureEventInput();
+    else DisableSecureEventInput();
+}
+
+/* ---------------- cursor (the CUI backend's is private) ---------------- */
+
+void bwp_set_cursor(int c) {
+    static int current = -1;
+    if (c == current) return;
+    current = c;
+    NSCursor *cur = [NSCursor arrowCursor];
+    switch (c) {   /* cui_cursor */
+    case 1: cur = [NSCursor pointingHandCursor]; break;
+    case 2: cur = [NSCursor IBeamCursor]; break;
+    case 3: cur = [NSCursor resizeLeftRightCursor]; break;
+    case 4: cur = [NSCursor resizeUpDownCursor]; break;
+    case 5: cur = [NSCursor openHandCursor]; break;
+    case 6: cur = [NSCursor operationNotAllowedCursor]; break;
+    default: break;
+    }
+    [cur set];
+}
+
+/* ---------------- clipboard ---------------- */
+
+static NSInteger g_clear_change = -1;   /* changeCount our secret was written at */
+static char *g_paste;                   /* last bwp_clipboard_get copy */
+static size_t g_paste_len;
+
+static NSPasteboard *g_board;           /* the test harness's private board; nil = general */
+
+static NSPasteboard *board(void) { return g_board ? g_board : [NSPasteboard generalPasteboard]; }
+
+void bwp_clipboard_use(const char *name) {
+    @autoreleasepool { g_board = name ? [NSPasteboard pasteboardWithName:[NSString stringWithUTF8String:name]] : nil; }
+}
+
+bool bwp_clipboard_concealed(void) {
+    @autoreleasepool { return [board().types containsObject:@"org.nspasteboard.ConcealedType"]; }
+}
+
+static void clear_if_ours(NSInteger change) {
+    NSPasteboard *pb = board();
+    if (change >= 0 && pb.changeCount == change) [pb clearContents];
+    if (g_clear_change == change) g_clear_change = -1;
+}
+
+void bwp_clipboard_set(const char *utf8, size_t len, bool secret, int clear_after_seconds) {
+    @autoreleasepool {
+        NSPasteboard *pb = board();
+        NSString *s = [[NSString alloc] initWithBytes:utf8 length:len encoding:NSUTF8StringEncoding];
+        if (!s) return;
+        NSString *concealed = @"org.nspasteboard.ConcealedType";
+        if (secret) {
+            [pb declareTypes:@[ NSPasteboardTypeString, concealed ] owner:nil];
+            [pb setData:[NSData data] forType:concealed];
+        } else {
+            [pb declareTypes:@[ NSPasteboardTypeString ] owner:nil];
+        }
+        [pb setString:s forType:NSPasteboardTypeString];
+        if (secret && clear_after_seconds > 0) {
+            NSInteger change = pb.changeCount;
+            g_clear_change = change;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)clear_after_seconds * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{ clear_if_ours(change); });
+        }
+    }
+}
+
+void bwp_clipboard_forget(void) {
+    if (g_paste) { wipe(g_paste, g_paste_len); free(g_paste); }
+    g_paste = NULL;
+    g_paste_len = 0;
+}
+
+const char *bwp_clipboard_get(void) {
+    bwp_clipboard_forget();
+    @autoreleasepool {
+        NSString *s = [board() stringForType:NSPasteboardTypeString];
+        if (!s) return NULL;
+        const char *u = s.UTF8String;
+        if (!u) return NULL;
+        g_paste_len = strlen(u);
+        g_paste = malloc(g_paste_len + 1);
+        if (!g_paste) { g_paste_len = 0; return NULL; }
+        memcpy(g_paste, u, g_paste_len + 1);
+    }
+    return g_paste;
+}
+
+/* ---------------- browser session ---------------- */
+
+static ASWebAuthenticationSession *g_session;
+static _Atomic int g_web_state;
+static char *g_web_result;
+
+static void web_finish(int state, NSString *text) {
+    @synchronized(g_observer) {
+        free(g_web_result);
+        g_web_result = text ? strdup(text.UTF8String) : NULL;
+        atomic_store(&g_web_state, state);
+    }
+    bwp_wake();
+}
+
+bool bwp_web_auth_start(const char *url, const char *scheme, bool ephemeral) {
+    if (!g_observer || atomic_load(&g_web_state) == BWP_WEB_PENDING) return false;
+    NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (!u) return false;
+    NSString *sch = [NSString stringWithUTF8String:scheme];
+    void (^done)(NSURL *, NSError *) = ^(NSURL *cb, NSError *err) {
+        g_session = nil;
+        if (cb) web_finish(BWP_WEB_DONE, cb.absoluteString);
+        else if (err.domain == ASWebAuthenticationSessionErrorDomain && err.code == ASWebAuthenticationSessionErrorCodeCanceledLogin)
+            web_finish(BWP_WEB_CANCELED, nil);
+        else web_finish(BWP_WEB_FAILED, err.localizedDescription ?: @"The browser session failed.");
+    };
+    ASWebAuthenticationSession *s;
+    if (@available(macOS 14.4, *)) {
+        s = [[ASWebAuthenticationSession alloc] initWithURL:u
+                                                   callback:[ASWebAuthenticationSessionCallback callbackWithCustomScheme:sch]
+                                          completionHandler:done];
+    } else {
+        s = [[ASWebAuthenticationSession alloc] initWithURL:u callbackURLScheme:sch completionHandler:done];
+    }
+    s.presentationContextProvider = g_observer;
+    s.prefersEphemeralWebBrowserSession = ephemeral;
+    atomic_store(&g_web_state, BWP_WEB_PENDING);
+    g_session = s;
+    if (![s start]) {
+        g_session = nil;
+        atomic_store(&g_web_state, BWP_WEB_FAILED);
+        return false;
+    }
+    return true;
+}
+
+int bwp_web_auth_poll(char *buf, size_t cap) {
+    int st = atomic_load(&g_web_state);
+    if (st == BWP_WEB_IDLE || st == BWP_WEB_PENDING) return st;
+    @synchronized(g_observer) {
+        if (buf && cap) {
+            size_t n = g_web_result ? strlen(g_web_result) : 0;
+            if (n >= cap) n = cap - 1;
+            if (n) memcpy(buf, g_web_result, n);
+            buf[n] = 0;
+        }
+        if (g_web_result) { wipe(g_web_result, strlen(g_web_result)); free(g_web_result); }
+        g_web_result = NULL;
+        atomic_store(&g_web_state, BWP_WEB_IDLE);
+    }
+    return st;
+}
+
+void bwp_web_auth_cancel(void) {
+    if (g_session) [g_session cancel];
+}
+
+void bwp_open_url(const char *url) {
+    NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+}
+
+void bwp_shutdown(void) {
+    bwp_secure_input(false);
+    if (g_clear_change >= 0) clear_if_ours(g_clear_change);
+    bwp_clipboard_forget();
+}
+
+/* ---------------- glyphs ---------------- */
+
+bool bwp_draw_emoji(const char *utf8, int len, int px, unsigned char *rgba) {
+    if (!utf8 || len <= 0 || px <= 0 || !rgba) return false;
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!s) return false;
+        CTFontRef font = CTFontCreateWithName(CFSTR("AppleColorEmoji"), px * 0.84, NULL);
+        if (!font) return false;
+        NSAttributedString *as = [[NSAttributedString alloc] initWithString:s attributes:@{ (id)kCTFontAttributeName : (__bridge id)font }];
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+        memset(rgba, 0, (size_t)px * (size_t)px * 4);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)px, (size_t)px, 8, (size_t)px * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        bool ok = ctx != NULL;
+        if (ok) {
+            CGFloat ascent = 0, descent = 0;
+            double w = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
+            CGContextSetTextPosition(ctx, (px - w) / 2, descent + (px - ascent - descent) / 2);
+            CTLineDraw(line, ctx);
+            CGContextRelease(ctx);
+            /* premultiplied -> straight alpha */
+            for (size_t i = 0; i < (size_t)px * (size_t)px; i++) {
+                unsigned a = rgba[i * 4 + 3];
+                if (a == 0 || a == 255) continue;
+                for (int k = 0; k < 3; k++) {
+                    unsigned v = rgba[i * 4 + k] * 255u / a;
+                    rgba[i * 4 + k] = (unsigned char)(v > 255 ? 255 : v);
+                }
+            }
+        }
+        CGColorSpaceRelease(cs);
+        CFRelease(line);
+        CFRelease(font);
+        return ok;
+    }
+}
+
+bwp_mapped bwp_map_font(const char *path) {
+    bwp_mapped m = { NULL, 0 };
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return m;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (p != MAP_FAILED) { m.data = p; m.size = (size_t)st.st_size; }
+    }
+    close(fd);
+    return m;
+}

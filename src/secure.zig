@@ -15,6 +15,15 @@ pub fn zero(buf: []u8) void {
     std.crypto.secureZero(u8, @volatileCast(buf));
 }
 
+/// Zero `n` bytes of stack below the caller's frame. Functions that have
+/// returned leave key schedules, HMAC pads and by-value keys there; a
+/// thread calls this after handling secrets (the worker after each job).
+pub noinline fn scrubStack(comptime n: usize) void {
+    var buf: [n]u8 = undefined;
+    zero(&buf);
+    std.mem.doNotOptimizeAway(&buf);
+}
+
 pub fn zeroConst(buf: []const u8) void {
     zero(@constCast(buf));
 }

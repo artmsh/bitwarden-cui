@@ -30,6 +30,10 @@ pub fn build(b: *std.Build) void {
     var query = b.standardTargetOptionsQueryOnly(.{});
     query.os_tag = .macos;
     query.os_version_min = .{ .semver = .{ .major = 13, .minor = 0, .patch = 0 } };
+    // Naming the OS makes the query non-native, which would mean the generic
+    // baseline CPU; tune for Apple silicon from the M1 on instead.
+    if ((query.cpu_arch == null or query.cpu_arch == .aarch64) and query.cpu_model == .determined_by_arch_os)
+        query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.apple_m1 };
     const target = b.resolveTargetQuery(query);
     const optimize = b.standardOptimizeOption(.{});
 
@@ -95,7 +99,7 @@ pub fn build(b: *std.Build) void {
     app_mod.addIncludePath(b.path("vendor/cui/include"));
     addSdk(app_mod, b, sdk_include, sdk_frameworks, sdk_lib);
     app_mod.linkLibrary(cui_lib);
-    linkFrameworks(app_mod, true);
+    linkFrameworks(app_mod);
     const app = b.addExecutable(.{ .name = app_name, .root_module = app_mod });
     app.dead_strip_dylibs = true;
     // Same as the CUI docs' -Wl,-dead_strip: drop every CUI component the app never calls.
@@ -109,14 +113,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     cli_mod.addImport("core", core_mod);
-    cli_mod.addImport("c", c_mod);
-    cli_mod.addCSourceFile(.{ .file = b.path("src/platform/macos.m"), .flags = &shim_flags });
-    cli_mod.addIncludePath(b.path("src/platform"));
-    cli_mod.addIncludePath(b.path("vendor/cui/include"));
-    addSdk(cli_mod, b, sdk_include, sdk_frameworks, sdk_lib);
-    linkFrameworks(cli_mod, false);
     const cli = b.addExecutable(.{ .name = "bwcui", .root_module = cli_mod });
     b.installArtifact(cli);
+    const cli_step = b.step("cli", "Build only the bwcui CLI");
+    cli_step.dependOn(&b.addInstallArtifact(cli, .{}).step);
 
     // ---- headless UI harness: the real UI code on the software renderer ----
     const harness_mod = b.createModule(.{
@@ -128,11 +128,12 @@ pub fn build(b: *std.Build) void {
     harness_mod.addImport("core", core_mod);
     harness_mod.addImport("c", c_mod);
     harness_mod.addCSourceFile(.{ .file = b.path("src/platform/macos.m"), .flags = &shim_flags });
+    harness_mod.addCSourceFile(.{ .file = b.path("src/platform/memscan.m"), .flags = &shim_flags });
     harness_mod.addIncludePath(b.path("src/platform"));
     harness_mod.addIncludePath(b.path("vendor/cui/include"));
     addSdk(harness_mod, b, sdk_include, sdk_frameworks, sdk_lib);
     harness_mod.linkLibrary(cui_lib);
-    linkFrameworks(harness_mod, true);
+    linkFrameworks(harness_mod);
     const harness = b.addExecutable(.{ .name = "bwcui-harness", .root_module = harness_mod });
     b.installArtifact(harness);
 
@@ -180,16 +181,13 @@ fn addSdk(m: *std.Build.Module, b: *std.Build, include: []const u8, frameworks: 
     m.addLibraryPath(.{ .cwd_relative = lib });
 }
 
-fn linkFrameworks(m: *std.Build.Module, gui: bool) void {
+fn linkFrameworks(m: *std.Build.Module) void {
     m.linkFramework("Foundation", .{});
-    m.linkFramework("Security", .{});
-    m.linkFramework("LocalAuthentication", .{});
     m.linkFramework("AppKit", .{});
-    m.linkFramework("Carbon", .{});
+    m.linkFramework("Carbon", .{}); // Secure Event Input
+    m.linkFramework("AuthenticationServices", .{}); // WebAuthn / Duo browser session
+    m.linkFramework("QuartzCore", .{});
+    m.linkFramework("CoreText", .{}); // emoji glyphs
+    m.linkFramework("OpenGL", .{});
     m.linkSystemLibrary("objc", .{});
-    if (gui) {
-        m.linkFramework("Cocoa", .{});
-        m.linkFramework("QuartzCore", .{});
-        m.linkFramework("OpenGL", .{});
-    }
 }

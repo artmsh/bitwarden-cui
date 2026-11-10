@@ -298,6 +298,10 @@ CUI_API bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b);
 /* True when a text field has keyboard focus (so the app should not treat
  * typing as shortcuts). */
 CUI_API bool cui_wants_keyboard(cui_ctx *ui);
+/* bitwarden-cui patch: the focused text field was declared a password field
+ * (cui_input_opts.password), whether or not it is showing its text. Valid
+ * after the frame's UI was built (it is reset in cui_begin_frame). */
+CUI_API bool cui_password_focused(cui_ctx *ui);
 CUI_API bool cui_wants_mouse(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */

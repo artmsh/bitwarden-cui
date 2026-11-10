@@ -1,0 +1,64 @@
+/* macOS services for the GUI that CUI does not cover: a clipboard that
+ * keeps secrets out of clipboard managers and clears itself, Secure Event
+ * Input, waking the UI loop from the worker thread, sleep/lock signals,
+ * system idle time, and the browser session for WebAuthn and Duo. */
+#ifndef BWCUI_MACOS_H
+#define BWCUI_MACOS_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* After the CUI window exists: observers for sleep, screen lock and user
+ * switch; the window becomes the anchor of browser sessions. */
+void bwp_init(void *nswindow);
+/* Called once on quit: secure input off, pending clipboard clear runs now. */
+void bwp_shutdown(void);
+
+/* Pasteboard. Secrets are marked org.nspasteboard.ConcealedType (clipboard
+ * managers skip them) and, when clear_after_seconds > 0, removed after that
+ * long unless something else was copied meanwhile. */
+void bwp_clipboard_set(const char *utf8, size_t len, bool secret, int clear_after_seconds);
+/* Plain text on the pasteboard, or NULL; the copy is wiped on the next call
+ * and by bwp_clipboard_forget. */
+const char *bwp_clipboard_get(void);
+void bwp_clipboard_forget(void);
+/* Test harness only: use the named private pasteboard instead of the
+ * general one (NULL: back to general), and whether the board's current
+ * contents carry the concealed (password) marker. */
+void bwp_clipboard_use(const char *name);
+bool bwp_clipboard_concealed(void);
+
+/* Level-triggered: call every frame with whether a password field has focus. */
+void bwp_secure_input(bool on);
+
+void bwp_set_cursor(int cui_cursor);
+
+/* Wake the UI loop (any thread). */
+void bwp_wake(void);
+
+enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4 };
+/* Events since the last call (bit set of BWP_EV_*). */
+uint32_t bwp_take_events(void);
+/* Seconds since the last keyboard or mouse input anywhere in the session. */
+double bwp_system_idle_seconds(void);
+
+/* Browser session (ASWebAuthenticationSession) that ends on a URL with the
+ * given scheme. One at a time. */
+bool bwp_web_auth_start(const char *url, const char *callback_scheme, bool ephemeral);
+enum { BWP_WEB_IDLE = 0, BWP_WEB_PENDING = 1, BWP_WEB_DONE = 2, BWP_WEB_CANCELED = 3, BWP_WEB_FAILED = 4 };
+/* State; on DONE the callback URL is copied to buf (and the state resets to
+ * IDLE), on FAILED the error text. */
+int bwp_web_auth_poll(char *buf, size_t cap);
+void bwp_web_auth_cancel(void);
+
+void bwp_open_url(const char *url);
+
+/* Emoji glyph for CUI (cui_platform_iface.draw_emoji), drawn by CoreText
+ * with Apple Color Emoji into a px x px straight-alpha RGBA buffer. */
+bool bwp_draw_emoji(const char *utf8, int len, int px, unsigned char *rgba);
+
+/* Read-only mapping of a font file (pages load on demand and stay clean,
+ * unlike reading the file into the heap). data is NULL on failure. */
+typedef struct bwp_mapped { const void *data; size_t size; } bwp_mapped;
+bwp_mapped bwp_map_font(const char *path);
+#endif

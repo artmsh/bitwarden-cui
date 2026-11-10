@@ -576,6 +576,7 @@ struct cui_ctx {
     bool tree_clicked;
     /* text editing */
     struct cui_edit_state *edit;   /* edit state of the focused text field */
+    bool password_focused;         /* bitwarden-cui patch: that field is a password field (set while building the frame) */
     cui_id tab_owner;              /* the focused control types Tab instead of moving focus (code editor); set every frame */
     double caret_time;
     /* scope stacks */

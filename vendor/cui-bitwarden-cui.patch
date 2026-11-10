@@ -1,8 +1,21 @@
+diff --git a/vendor/cui/include/cui/cui.h b/vendor/cui/include/cui/cui.h
+--- a/vendor/cui/include/cui/cui.h
++++ b/vendor/cui/include/cui/cui.h
+@@ -298,6 +298,10 @@
+ /* True when a text field has keyboard focus (so the app should not treat
+  * typing as shortcuts). */
+ CUI_API bool cui_wants_keyboard(cui_ctx *ui);
++/* bitwarden-cui patch: the focused text field was declared a password field
++ * (cui_input_opts.password), whether or not it is showing its text. Valid
++ * after the frame's UI was built (it is reset in cui_begin_frame). */
++CUI_API bool cui_password_focused(cui_ctx *ui);
+ CUI_API bool cui_wants_mouse(cui_ctx *ui);
+ 
+ /* ------------------------------------------------------------------------ */
 diff --git a/vendor/cui/include/cui/cui_app.h b/vendor/cui/include/cui/cui_app.h
-index e96f458..b970a54 100644
 --- a/vendor/cui/include/cui/cui_app.h
 +++ b/vendor/cui/include/cui/cui_app.h
-@@ -52,6 +52,7 @@ typedef struct cui_app_desc {
+@@ -52,6 +52,7 @@
      cui_theme_mode theme;
      cui_accent accent;
      bool follow_system_theme;   /* use the OS light/dark setting where available */
@@ -11,10 +24,9 @@ index e96f458..b970a54 100644
  
  CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
 diff --git a/vendor/cui/src/cui_core.c b/vendor/cui/src/cui_core.c
-index 441b94e..6ae42c8 100644
 --- a/vendor/cui/src/cui_core.c
 +++ b/vendor/cui/src/cui_core.c
-@@ -23,6 +23,11 @@ void *cui__realloc(cui_ctx *ui, void *p, size_t size) {
+@@ -23,6 +23,11 @@
  }
  void cui__free(cui_ctx *ui, void *p) { if (p) ui->alloc.free(p, ui->alloc.user); }
  
@@ -26,7 +38,7 @@ index 441b94e..6ae42c8 100644
  /* Frame arena: a main block that grows between frames, plus overflow blocks
   * for the current frame so pointers handed out stay valid. */
  void *cui__frame_alloc(cui_ctx *ui, size_t size) {
-@@ -81,6 +86,9 @@ static void cui__trim_buffers(cui_ctx *ui) {
+@@ -81,6 +86,9 @@
  
  static void cui__frame_arena_reset(cui_ctx *ui) {
      size_t demand = ui->arena_used;
@@ -36,7 +48,23 @@ index 441b94e..6ae42c8 100644
      while (ui->arena_overflow) {
          struct cui_arena_block *n = ui->arena_overflow->next;
          cui__free(ui, ui->arena_overflow);
-@@ -828,7 +836,7 @@ void cui_end_frame(cui_ctx *ui) {
+@@ -577,6 +585,7 @@
+ bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mdown[b]; }
+ bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mpressed[b]; }
+ bool cui_wants_keyboard(cui_ctx *ui) { return ui->edit != NULL; }
++bool cui_password_focused(cui_ctx *ui) { return ui->password_focused; }   /* bitwarden-cui patch */
+ bool cui_wants_mouse(cui_ctx *ui) { return ui->hot != 0 || ui->active != 0; }
+ 
+ void cui__set_cursor(cui_ctx *ui, cui_cursor c) { ui->cursor = c; }
+@@ -798,6 +807,7 @@
+     ui->last_id = 0;
+     ui->hover_id_for_tooltip = 0;
+     ui->edit = NULL;
++    ui->password_focused = false;   /* bitwarden-cui patch */
+ 
+     int root = cui__node_new(ui, cui__hash_str("#root", 0));
+     cui_node *r = cui__node(ui, root);
+@@ -828,7 +838,7 @@
      ui->scroll_dx = ui->scroll_dy = 0;
      memset(ui->kpressed, 0, sizeof ui->kpressed);
      ui->text_in_len = 0;
@@ -46,10 +74,9 @@ index 441b94e..6ae42c8 100644
      ui->drop_count = 0;
      ui->drop_used = 0;
 diff --git a/vendor/cui/src/cui_internal.h b/vendor/cui/src/cui_internal.h
-index 6b9ff26..4b0ca6f 100644
 --- a/vendor/cui/src/cui_internal.h
 +++ b/vendor/cui/src/cui_internal.h
-@@ -74,6 +74,8 @@ static inline bool cui__color_set(cui_color c) { return c.a != 0 || cui__is_toke
+@@ -74,6 +74,8 @@
  
  /* ---- memory ---- */
  void *cui__alloc(cui_ctx *ui, size_t size);
@@ -58,7 +85,15 @@ index 6b9ff26..4b0ca6f 100644
  size_t cui__inflate(const void *src, size_t src_len, void *dst, size_t dst_cap);  /* raw DEFLATE */
  void *cui__realloc(cui_ctx *ui, void *p, size_t size);
  void cui__free(cui_ctx *ui, void *p);
-@@ -708,6 +710,7 @@ typedef struct cui_edit_state {
+@@ -574,6 +576,7 @@
+     bool tree_clicked;
+     /* text editing */
+     struct cui_edit_state *edit;   /* edit state of the focused text field */
++    bool password_focused;         /* bitwarden-cui patch: that field is a password field (set while building the frame) */
+     cui_id tab_owner;              /* the focused control types Tab instead of moving focus (code editor); set every frame */
+     double caret_time;
+     /* scope stacks */
+@@ -708,6 +711,7 @@
      bool had_focus;
      bool init;
      bool show_password;
@@ -67,10 +102,9 @@ index 6b9ff26..4b0ca6f 100644
  void cui__edit_attach(cui_ctx *ui, cui_id id, cui_edit_state *e);   /* once per state: the history is freed with it */
  /* Snapshot before an edit. kind: 1 insert, 2 delete, 3 other; edits of the
 diff --git a/vendor/cui/src/cui_textedit.c b/vendor/cui/src/cui_textedit.c
-index cfca9d8..bd6bb19 100644
 --- a/vendor/cui/src/cui_textedit.c
 +++ b/vendor/cui/src/cui_textedit.c
-@@ -154,6 +154,7 @@ static int cui__word_right(const char *s, int len, int pos) {
+@@ -154,6 +154,7 @@
  /* kind: 1 insert, 2 delete, 3 other. Consecutive edits of the same kind at
   * the caret within a short time merge into one undo step. */
  static void cui__undo_push_kind(cui_ctx *ui, cui_edit_state *e, const char *buf, int kind) {
@@ -78,7 +112,7 @@ index cfca9d8..bd6bb19 100644
      if (ui->time - e->last_edit < 1.0 && e->undo_pos > 0 && e->undo_pos == e->undo_count && kind == e->last_kind &&
          kind != 3 && e->cursor == e->last_cursor) {
          e->last_edit = ui->time;
-@@ -182,6 +183,7 @@ static void cui__undo_push(cui_ctx *ui, cui_edit_state *e, const char *buf) { cu
+@@ -182,6 +183,7 @@
  /* One step back (or forward with redo) in the history; false when there is
   * none. The caret lands where it was before the edit that is undone. */
  bool cui__edit_undo_step(cui_ctx *ui, cui_edit_state *e, char *buf, size_t cap, bool redo) {
@@ -86,7 +120,15 @@ index cfca9d8..bd6bb19 100644
      if (!redo) {
          if (e->undo_pos == e->undo_count) { cui__undo_push(ui, e, buf); e->undo_pos--; e->last_edit = 0; }
          if (e->undo_pos <= 0) return false;
-@@ -584,6 +586,14 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
+@@ -517,6 +519,7 @@
+     }
+     res.focused = true;
+     ui->edit = e;
++    ui->password_focused = e->no_history;   /* bitwarden-cui patch */
+ 
+     cui__edit_frame c;
+     memset(&c, 0, sizeof c);
+@@ -584,6 +587,14 @@
          cui__state_set_dtor(ui, id, cui__edit_dtor);
          if (o->autofocus) ui->focus = id;
      }
@@ -102,10 +144,9 @@ index cfca9d8..bd6bb19 100644
      if (ui->tf_select_all == id && ui->focus == id) {
          e->anchor = 0;
 diff --git a/vendor/cui/src/platform/cui_app.c b/vendor/cui/src/platform/cui_app.c
-index 14abce6..47539fa 100644
 --- a/vendor/cui/src/platform/cui_app.c
 +++ b/vendor/cui/src/platform/cui_app.c
-@@ -48,6 +48,7 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
+@@ -48,6 +48,7 @@
      memset(&cd, 0, sizeof cd);
      cd.theme = mode;
      cd.accent = d->accent;
@@ -113,7 +154,7 @@ index 14abce6..47539fa 100644
      app->ui = cui_create(&cd);
      if (!app->ui) { free(app); return NULL; }
      if (!cui__plat_init(app)) {
-@@ -111,6 +112,7 @@ void cui_app_destroy(cui_app *app) {
+@@ -111,6 +112,7 @@
      if (app->sw) cui_sw_destroy(app->sw);
      free(app->sw_pixels);
      cui_destroy(app->ui);
@@ -121,7 +162,7 @@ index 14abce6..47539fa 100644
      free(app->clipboard);
      free(app);
  }
-@@ -147,6 +149,7 @@ static void cui__app_set_clip(void *user, const char *utf8) { cui__app_set_clipb
+@@ -147,6 +149,7 @@
  static const char *cui__app_get_clip(void *user) { cui_app *app = user; return app->clipboard; }
  
  void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {

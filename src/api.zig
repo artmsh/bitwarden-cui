@@ -1,0 +1,478 @@
+//! Bitwarden / Vaultwarden HTTP API.
+//!
+//! All requests run on a worker thread (the UI never blocks on the network).
+//! Bodies and tokens are allocated with the wiping allocator.
+const std = @import("std");
+const secure = @import("secure.zig");
+const crypto = @import("crypto.zig");
+const jsonx = @import("jsonx.zig");
+
+pub const client_version = "2026.10.0";
+/// Bitwarden device type 7 = macOS desktop.
+pub const device_type = "7";
+
+pub const Error = error{
+    Network,
+    Http,
+    BadResponse,
+    Unauthorized,
+    OutOfMemory,
+};
+
+pub const Env = struct {
+    api: []const u8,
+    identity: []const u8,
+
+    /// "https://vault.example" -> api/identity URLs. The two Bitwarden clouds
+    /// use separate hosts.
+    pub fn fromBase(gpa: std.mem.Allocator, base_in: []const u8) !Env {
+        const base = std.mem.trimEnd(u8, std.mem.trim(u8, base_in, " \t\r\n"), "/");
+        if (std.ascii.eqlIgnoreCase(base, "https://vault.bitwarden.com") or base.len == 0)
+            return .{ .api = try gpa.dupe(u8, "https://api.bitwarden.com"), .identity = try gpa.dupe(u8, "https://identity.bitwarden.com") };
+        if (std.ascii.eqlIgnoreCase(base, "https://vault.bitwarden.eu"))
+            return .{ .api = try gpa.dupe(u8, "https://api.bitwarden.eu"), .identity = try gpa.dupe(u8, "https://identity.bitwarden.eu") };
+        return .{
+            .api = try std.fmt.allocPrint(gpa, "{s}/api", .{base}),
+            .identity = try std.fmt.allocPrint(gpa, "{s}/identity", .{base}),
+        };
+    }
+
+    pub fn deinit(self: *Env, gpa: std.mem.Allocator) void {
+        gpa.free(self.api);
+        gpa.free(self.identity);
+    }
+};
+
+pub const Response = struct {
+    status: u16,
+    body: []u8,
+
+    pub fn deinit(self: *Response, gpa: std.mem.Allocator) void {
+        secure.free(gpa, self.body);
+    }
+
+    pub fn ok(self: *const Response) bool {
+        return self.status >= 200 and self.status < 300;
+    }
+};
+
+pub const Http = struct {
+    client: std.http.Client,
+    gpa: std.mem.Allocator,
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io) Http {
+        return .{ .client = .{ .allocator = gpa, .io = io }, .gpa = gpa };
+    }
+
+    pub fn deinit(self: *Http) void {
+        self.client.deinit();
+    }
+
+    /// Close every pooled connection. Kept-alive connections hold their
+    /// last request (Authorization header, refresh-token form) and TLS
+    /// buffers; freeing them through the wiping allocator clears those.
+    pub fn reset(self: *Http) void {
+        const io = self.client.io;
+        self.client.deinit();
+        self.client = .{ .allocator = self.gpa, .io = io };
+    }
+
+    pub fn send(
+        self: *Http,
+        method: std.http.Method,
+        url: []const u8,
+        bearer: ?[]const u8,
+        content_type: ?[]const u8,
+        body: ?[]const u8,
+        extra: []const std.http.Header,
+    ) Error!Response {
+        var aw: std.Io.Writer.Allocating = .init(self.gpa);
+        errdefer {
+            secure.zero(aw.written());
+            aw.deinit();
+        }
+        var auth_buf: [4096]u8 = undefined;
+        defer secure.zero(&auth_buf);
+        const auth: std.http.Client.Request.Headers.Value = if (bearer) |t|
+            .{ .override = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{t}) catch return error.BadResponse }
+        else
+            .omit;
+        var headers_buf: [8]std.http.Header = undefined;
+        var nh: usize = 0;
+        headers_buf[nh] = .{ .name = "Bitwarden-Client-Name", .value = "desktop" };
+        nh += 1;
+        headers_buf[nh] = .{ .name = "Bitwarden-Client-Version", .value = client_version };
+        nh += 1;
+        headers_buf[nh] = .{ .name = "Device-Type", .value = device_type };
+        nh += 1;
+        headers_buf[nh] = .{ .name = "Accept", .value = "application/json" };
+        nh += 1;
+        for (extra) |h| {
+            if (nh == headers_buf.len) break;
+            headers_buf[nh] = h;
+            nh += 1;
+        }
+        const res = self.client.fetch(.{
+            .location = .{ .url = url },
+            .method = method,
+            .payload = body,
+            .keep_alive = true,
+            .headers = .{
+                .authorization = auth,
+                .user_agent = .{ .override = "BitwardenCUI/" ++ client_version },
+                .content_type = if (content_type) |ct| .{ .override = ct } else .default,
+            },
+            .extra_headers = headers_buf[0..nh],
+            .response_writer = &aw.writer,
+        }) catch return error.Network;
+        const out = aw.toOwnedSlice() catch return error.OutOfMemory;
+        return .{ .status = @intFromEnum(res.status), .body = out };
+    }
+};
+
+/// Append `s` form-urlencoded (RFC 3986 unreserved kept, space as %20).
+fn formEscape(w: *std.ArrayList(u8), gpa: std.mem.Allocator, s: []const u8) !void {
+    for (s) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '-' or c == '.' or c == '_' or c == '~') {
+            try w.append(gpa, c);
+        } else {
+            const hex = "0123456789ABCDEF";
+            try w.appendSlice(gpa, &.{ '%', hex[c >> 4], hex[c & 15] });
+        }
+    }
+}
+
+const Form = struct {
+    buf: std.ArrayList(u8) = .empty,
+    gpa: std.mem.Allocator,
+
+    fn add(self: *Form, k: []const u8, v: []const u8) !void {
+        if (self.buf.items.len > 0) try self.buf.append(self.gpa, '&');
+        try formEscape(&self.buf, self.gpa, k);
+        try self.buf.append(self.gpa, '=');
+        try formEscape(&self.buf, self.gpa, v);
+    }
+
+    fn deinit(self: *Form) void {
+        secure.zero(self.buf.items);
+        self.buf.deinit(self.gpa);
+    }
+};
+
+/// Pull a human-readable error message out of an error response.
+pub fn errorMessage(gpa: std.mem.Allocator, body: []const u8, status: u16) []u8 {
+    const fallback = std.fmt.allocPrint(gpa, "Server returned HTTP {d}", .{status}) catch return &.{};
+    const p = std.json.parseFromSlice(std.json.Value, gpa, body, .{}) catch return fallback;
+    defer p.deinit();
+    const v = p.value;
+    const msg = blk: {
+        if (jsonx.object(v, "ErrorModel")) |em| if (jsonx.strNonEmpty(em, "Message")) |m| break :blk m;
+        if (jsonx.strNonEmpty(v, "message")) |m| break :blk m;
+        if (jsonx.strNonEmpty(v, "error_description")) |m| break :blk m;
+        if (jsonx.strNonEmpty(v, "error")) |m| break :blk m;
+        return fallback;
+    };
+    const out = gpa.dupe(u8, msg) catch return fallback;
+    gpa.free(fallback);
+    return out;
+}
+
+pub const Prelogin = struct { kdf: crypto.Kdf };
+
+pub fn prelogin(http: *Http, env: *const Env, email: []const u8) !Prelogin {
+    const gpa = http.gpa;
+    const url = try std.fmt.allocPrint(gpa, "{s}/accounts/prelogin", .{env.identity});
+    defer gpa.free(url);
+    const body = try std.json.Stringify.valueAlloc(gpa, .{ .email = email }, .{});
+    defer gpa.free(body);
+    var res = try http.send(.POST, url, null, "application/json", body, &.{});
+    defer res.deinit(gpa);
+    if (!res.ok()) return error.Http;
+    const p = std.json.parseFromSlice(std.json.Value, gpa, res.body, .{}) catch return error.BadResponse;
+    defer p.deinit();
+    const v = p.value;
+    const kdf = try crypto.Kdf.fromServer(
+        jsonx.int(v, "kdf") orelse 0,
+        jsonx.int(v, "kdfIterations"),
+        jsonx.int(v, "kdfMemory"),
+        jsonx.int(v, "kdfParallelism"),
+    );
+    return .{ .kdf = kdf };
+}
+
+pub const TwoFactorProvider = enum(u8) {
+    authenticator = 0,
+    email = 1,
+    duo = 2,
+    yubikey = 3,
+    u2f = 4,
+    remember = 5,
+    organization_duo = 6,
+    webauthn = 7,
+    _,
+
+    /// Code providers are typed in; webauthn and duo go through the web
+    /// vault's connector pages in a browser session (see twofactor.zig).
+    /// Legacy U2F (4) was retired by Bitwarden in favour of WebAuthn.
+    pub fn supported(self: TwoFactorProvider) bool {
+        return switch (self) {
+            .authenticator, .email, .yubikey, .webauthn, .duo, .organization_duo => true,
+            else => false,
+        };
+    }
+
+    pub fn label(self: TwoFactorProvider) []const u8 {
+        return switch (self) {
+            .authenticator => "Authenticator app",
+            .email => "Email",
+            .duo => "Duo",
+            .yubikey => "YubiKey OTP",
+            .u2f => "FIDO U2F",
+            .organization_duo => "Duo (organization)",
+            .webauthn => "Passkey / FIDO2",
+            else => "Unknown",
+        };
+    }
+};
+
+pub const Tokens = struct {
+    access_token: []u8,
+    refresh_token: []u8,
+    expires_in: i64,
+    /// Present on a password login: the protected user key, private key, KDF.
+    key: ?[]u8 = null,
+    private_key: ?[]u8 = null,
+    kdf: ?crypto.Kdf = null,
+    /// "Remember me" 2FA token, if one was issued.
+    two_factor_token: ?[]u8 = null,
+
+    pub fn deinit(self: *Tokens, gpa: std.mem.Allocator) void {
+        secure.free(gpa, self.access_token);
+        secure.free(gpa, self.refresh_token);
+        if (self.key) |k| secure.free(gpa, k);
+        if (self.private_key) |k| secure.free(gpa, k);
+        if (self.two_factor_token) |k| secure.free(gpa, k);
+        self.* = undefined;
+    }
+};
+
+/// The second step the server asks for: the enabled providers and, for
+/// each, the provider's parameters as raw JSON (WebAuthn challenge, Duo
+/// AuthUrl, masked email address).
+pub const TwoFactorChallenge = struct {
+    providers: [8]TwoFactorProvider = undefined,
+    data: [8]?[]u8 = @splat(null),
+    count: u8 = 0,
+
+    pub fn deinit(self: *TwoFactorChallenge, gpa: std.mem.Allocator) void {
+        for (self.data[0..self.count]) |d| if (d) |x| gpa.free(x);
+        self.count = 0;
+    }
+
+    pub fn find(self: *const TwoFactorChallenge, p: TwoFactorProvider) ?usize {
+        for (self.providers[0..self.count], 0..) |q, i| if (q == p) return i;
+        return null;
+    }
+
+    /// The provider to offer first: the official clients' priority order.
+    pub fn preferred(self: *const TwoFactorChallenge) ?TwoFactorProvider {
+        const order = [_]TwoFactorProvider{ .webauthn, .organization_duo, .duo, .yubikey, .authenticator, .email };
+        for (order) |p| if (self.find(p) != null) return p;
+        return null;
+    }
+};
+
+pub const LoginResult = union(enum) {
+    ok: Tokens,
+    two_factor: TwoFactorChallenge,
+    failed: []u8, // message, owned
+
+    pub fn deinit(self: *LoginResult, gpa: std.mem.Allocator) void {
+        switch (self.*) {
+            .ok => |*t| t.deinit(gpa),
+            .failed => |m| gpa.free(m),
+            .two_factor => |*c| c.deinit(gpa),
+        }
+    }
+};
+
+pub const TwoFactorInput = struct {
+    provider: TwoFactorProvider,
+    token: []const u8,
+    remember: bool,
+};
+
+fn parseTokens(gpa: std.mem.Allocator, v: std.json.Value) !Tokens {
+    const at = jsonx.str(v, "access_token") orelse return error.BadResponse;
+    const rt = jsonx.str(v, "refresh_token") orelse return error.BadResponse;
+    var t: Tokens = .{
+        .access_token = try gpa.dupe(u8, at),
+        .refresh_token = try gpa.dupe(u8, rt),
+        .expires_in = jsonx.int(v, "expires_in") orelse 3600,
+    };
+    errdefer t.deinit(gpa);
+    if (jsonx.strNonEmpty(v, "Key")) |k| t.key = try gpa.dupe(u8, k);
+    if (jsonx.strNonEmpty(v, "PrivateKey")) |k| t.private_key = try gpa.dupe(u8, k);
+    if (jsonx.strNonEmpty(v, "TwoFactorToken")) |k| t.two_factor_token = try gpa.dupe(u8, k);
+    if (jsonx.int(v, "Kdf")) |kt| {
+        t.kdf = crypto.Kdf.fromServer(kt, jsonx.int(v, "KdfIterations"), jsonx.int(v, "KdfMemory"), jsonx.int(v, "KdfParallelism")) catch null;
+    }
+    return t;
+}
+
+/// base64url without padding, as the Auth-Email header wants it.
+fn b64url(buf: []u8, s: []const u8) []const u8 {
+    return std.base64.url_safe_no_pad.Encoder.encode(buf, s);
+}
+
+/// Password grant. `hash_b64` is base64(masterPasswordHash).
+pub fn login(
+    http: *Http,
+    env: *const Env,
+    email: []const u8,
+    hash_b64: []const u8,
+    device_id: []const u8,
+    two_factor: ?TwoFactorInput,
+    remembered_2fa_token: ?[]const u8,
+) !LoginResult {
+    const gpa = http.gpa;
+    var f: Form = .{ .gpa = gpa };
+    defer f.deinit();
+    try f.add("grant_type", "password");
+    try f.add("username", email);
+    try f.add("password", hash_b64);
+    try f.add("scope", "api offline_access");
+    try f.add("client_id", "desktop");
+    try f.add("deviceType", device_type);
+    try f.add("deviceIdentifier", device_id);
+    try f.add("deviceName", "macos");
+    if (two_factor) |tf| {
+        var nb: [4]u8 = undefined;
+        try f.add("twoFactorToken", tf.token);
+        try f.add("twoFactorProvider", std.fmt.bufPrint(&nb, "{d}", .{@intFromEnum(tf.provider)}) catch unreachable);
+        try f.add("twoFactorRemember", if (tf.remember) "1" else "0");
+    } else if (remembered_2fa_token) |rt| {
+        try f.add("twoFactorToken", rt);
+        try f.add("twoFactorProvider", "5");
+        try f.add("twoFactorRemember", "0");
+    }
+    const url = try std.fmt.allocPrint(gpa, "{s}/connect/token", .{env.identity});
+    defer gpa.free(url);
+    var eb: [512]u8 = undefined;
+    const auth_email = b64url(&eb, email);
+    var res = try http.send(.POST, url, null, "application/x-www-form-urlencoded; charset=utf-8", f.buf.items, &.{
+        .{ .name = "Auth-Email", .value = auth_email },
+    });
+    defer res.deinit(gpa);
+
+    const p = std.json.parseFromSlice(std.json.Value, gpa, res.body, .{}) catch {
+        return .{ .failed = errorMessage(gpa, res.body, res.status) };
+    };
+    defer p.deinit();
+    if (res.ok()) return .{ .ok = try parseTokens(gpa, p.value) };
+
+    // 2FA required: TwoFactorProviders2 is an object keyed by provider number
+    if (jsonx.object(p.value, "TwoFactorProviders2")) |prov| {
+        var ch: TwoFactorChallenge = .{};
+        errdefer ch.deinit(gpa);
+        var it = prov.object.iterator();
+        while (it.next()) |e| {
+            const n = std.fmt.parseInt(u8, e.key_ptr.*, 10) catch continue;
+            if (ch.count == ch.providers.len) break;
+            ch.providers[ch.count] = @enumFromInt(n);
+            ch.data[ch.count] = if (e.value_ptr.* == .null) null else try std.json.Stringify.valueAlloc(gpa, e.value_ptr.*, .{});
+            ch.count += 1;
+        }
+        if (ch.count > 0) return .{ .two_factor = ch };
+    }
+    return .{ .failed = errorMessage(gpa, res.body, res.status) };
+}
+
+pub fn refresh(http: *Http, env: *const Env, refresh_token: []const u8) !Tokens {
+    const gpa = http.gpa;
+    var f: Form = .{ .gpa = gpa };
+    defer f.deinit();
+    try f.add("grant_type", "refresh_token");
+    try f.add("client_id", "desktop");
+    try f.add("refresh_token", refresh_token);
+    const url = try std.fmt.allocPrint(gpa, "{s}/connect/token", .{env.identity});
+    defer gpa.free(url);
+    var res = try http.send(.POST, url, null, "application/x-www-form-urlencoded; charset=utf-8", f.buf.items, &.{});
+    defer res.deinit(gpa);
+    if (res.status == 400 or res.status == 401) return error.Unauthorized;
+    if (!res.ok()) return error.Http;
+    const p = std.json.parseFromSlice(std.json.Value, gpa, res.body, .{}) catch return error.BadResponse;
+    defer p.deinit();
+    return parseTokens(gpa, p.value);
+}
+
+/// Ask the server to email a 2FA code.
+pub fn sendEmailCode(http: *Http, env: *const Env, email: []const u8, hash_b64: []const u8, device_id: []const u8) !void {
+    const gpa = http.gpa;
+    const url = try std.fmt.allocPrint(gpa, "{s}/two-factor/send-email-login", .{env.api});
+    defer gpa.free(url);
+    const body = try std.json.Stringify.valueAlloc(gpa, .{
+        .email = email,
+        .masterPasswordHash = hash_b64,
+        .deviceIdentifier = device_id,
+    }, .{});
+    defer secure.free(gpa, body);
+    var res = try http.send(.POST, url, null, "application/json", body, &.{});
+    defer res.deinit(gpa);
+    if (!res.ok()) return error.Http;
+}
+
+/// An authenticated call against the API host. `path` starts with '/'.
+pub fn call(
+    http: *Http,
+    env: *const Env,
+    access_token: []const u8,
+    method: std.http.Method,
+    path: []const u8,
+    body: ?[]const u8,
+) !Response {
+    const gpa = http.gpa;
+    const url = try std.fmt.allocPrint(gpa, "{s}{s}", .{ env.api, path });
+    defer gpa.free(url);
+    const res = try http.send(method, url, access_token, if (body != null) "application/json; charset=utf-8" else null, body, &.{});
+    if (res.status == 401) {
+        var r = res;
+        r.deinit(gpa);
+        return error.Unauthorized;
+    }
+    return res;
+}
+
+/// Extract the user id ("sub") from a JWT access token without verifying it
+/// (it only names our local storage directory).
+pub fn jwtSubject(gpa: std.mem.Allocator, token: []const u8) ?[]u8 {
+    var it = std.mem.splitScalar(u8, token, '.');
+    _ = it.next() orelse return null;
+    const payload = it.next() orelse return null;
+    const dec = std.base64.url_safe_no_pad.Decoder;
+    const n = dec.calcSizeForSlice(payload) catch return null;
+    const buf = gpa.alloc(u8, n) catch return null;
+    defer gpa.free(buf);
+    dec.decode(buf, payload) catch return null;
+    const p = std.json.parseFromSlice(std.json.Value, gpa, buf, .{}) catch return null;
+    defer p.deinit();
+    const sub = jsonx.str(p.value, "sub") orelse return null;
+    return gpa.dupe(u8, sub) catch null;
+}
+
+test "env from base" {
+    var e = try Env.fromBase(std.testing.allocator, " https://vault.example/ ");
+    defer e.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("https://vault.example/api", e.api);
+    try std.testing.expectEqualStrings("https://vault.example/identity", e.identity);
+}
+
+test "error message extraction" {
+    const gpa = std.testing.allocator;
+    const m = errorMessage(gpa, "{\"ErrorModel\":{\"Message\":\"Username or password is incorrect.\"}}", 400);
+    defer gpa.free(m);
+    try std.testing.expectEqualStrings("Username or password is incorrect.", m);
+    const m2 = errorMessage(gpa, "<html>", 502);
+    defer gpa.free(m2);
+    try std.testing.expectEqualStrings("Server returned HTTP 502", m2);
+}

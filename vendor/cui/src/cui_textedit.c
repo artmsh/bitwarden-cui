@@ -519,6 +519,7 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     }
     res.focused = true;
     ui->edit = e;
+    ui->password_focused = e->no_history;   /* bitwarden-cui patch */
 
     cui__edit_frame c;
     memset(&c, 0, sizeof c);
