@@ -2,6 +2,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include "memscan.h"
 
@@ -64,4 +65,11 @@ void harness_pump(void) {
 
 void harness_quiet(void) {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+}
+
+void harness_set_timezone(const char *tz) {
+    setenv("TZ", tz, 1);
+    tzset();
+    [NSTimeZone resetSystemTimeZone];
+    [[NSNotificationCenter defaultCenter] postNotificationName:NSSystemTimeZoneDidChangeNotification object:nil];
 }

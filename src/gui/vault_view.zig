@@ -161,7 +161,8 @@ fn rebuild(app: *App, v: *Vault) void {
     if (st.built_gen == gen and st.built_filter == st.filter and st.built_filter_id.eql(st.filter_id.get()) and
         std.mem.eql(u8, st.built_search[0..st.built_search_len], q)) return;
 
-    if (st.built_gen != gen) recount(app, v);
+    const vault_changed = st.built_gen != gen;
+    if (vault_changed) recount(app, v);
     const view_changed = st.built_filter != st.filter or !st.built_filter_id.eql(st.filter_id.get()) or
         !std.mem.eql(u8, st.built_search[0..st.built_search_len], q);
     st.built_gen = gen;
@@ -178,13 +179,17 @@ fn rebuild(app: *App, v: *Vault) void {
     // the open item follows the view: when a filter or search leaves it out
     // of the list, the first match opens while searching, otherwise it closes
     // (a live item must not stay open under Trash, nor "Bank" under a search
-    // that only lists "GitHub")
-    if (view_changed) {
+    // that only lists "GitHub"). After a sync, an open item moved to or out
+    // of the trash elsewhere closes too, unless it is in the editor.
+    const trash_moved = vault_changed and app.editor == null and st.selected.len > 0 and for (v.ciphers) |*cph| {
+        if (std.mem.eql(u8, cph.id, st.selected.get())) break cph.deleted != (st.filter == .trash);
+    } else false;
+    if (view_changed or trash_moved) {
         const keep = st.selected.len > 0 and for (st.items.items) |idx| {
             if (std.mem.eql(u8, v.ciphers[idx].id, st.selected.get())) break true;
         } else false;
         if (!keep) {
-            if (q.len > 0 and st.items.items.len > 0) {
+            if (view_changed and q.len > 0 and st.items.items.len > 0) {
                 st.select(v.ciphers[st.items.items[0]].id);
             } else if (st.selected.len > 0) {
                 st.selected = .{};
@@ -339,9 +344,11 @@ fn shortcuts(app: *App, ui: x.Ui, v: *Vault) void {
 fn nav(app: *App, ui: x.Ui, label: []const u8, icon: [*:0]const u8, count: u32, f: Filter, id: []const u8) void {
     const st = &app.vault;
     const badge: ?[*:0]const u8 = if (count > 0) app.zf("{d}", .{count}) else null;
-    if (c.cui_nav_item_ex(ui, app.z(label), &x.o(c.cui_nav_opts, .{ .icon = icon, .badge = badge, .selected = st.isFilter(f, id), .group = "filters" }))) {
-        st.setFilter(f, id);
-    }
+    // the group's id must differ from the scroll area's ("filters"): a shared
+    // id made them share CUI state, and the sidebar would not scroll
+    const clicked = c.cui_nav_item_ex(ui, app.z(label), &x.o(c.cui_nav_opts, .{ .icon = icon, .badge = badge, .selected = st.isFilter(f, id), .group = "filter-nav" }));
+    x.markf(ui, "nav:{s}", .{label[0..@min(label.len, 59)]});
+    if (clicked) st.setFilter(f, id);
 }
 
 fn sidebar(app: *App, ui: x.Ui, v: *Vault) void {
@@ -395,11 +402,21 @@ fn sidebar(app: *App, ui: x.Ui, v: *Vault) void {
     if (app.busy()) {
         c.cui_spinner(ui, 12);
         x.text(ui, "Syncing…", x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11 }));
+        x.markText(ui, "status.sync", "Syncing…");
+    } else if (app.sync_error[0] != 0) {
+        // a failed sync (often one started in the background) says so here,
+        // not in a toast; the reason is in the tooltip
+        x.text(ui, "Sync failed", x.o(c.cui_text_opts, .{ .color = x.danger, .size = 11, .nowrap = true }));
+        x.tooltip(ui, @ptrCast(&app.sync_error));
+        x.markText(ui, "status.sync", "Sync failed");
+        if (x.hit(ui, "status.retry", x.button(ui, "Retry", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .size = c.CUI_SIZE_SM })))) app.syncNow();
     } else {
-        x.text(ui, syncedAgo(app), x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11, .nowrap = true }));
+        const label = syncedAgo(app);
+        x.text(ui, label, x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11, .nowrap = true }));
+        x.markText(ui, "status.sync", std.mem.span(label));
     }
     c.cui_spacer(ui);
-    if (x.iconButton(ui, c.CUI_ICON_LOCK, "Lock (⌘L)", .{})) app.lockNow();
+    if (x.hit(ui, "status.lock", x.iconButton(ui, c.CUI_ICON_LOCK, "Lock (⌘L)", .{}))) app.lockNow();
     x.end(ui);
     x.end(ui);
 }
@@ -737,7 +754,12 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
                 c.cui_push_id_int(ui, @intCast(i));
                 rowBegin(ui);
                 const val = if (show) decrypt(app, v, cph, h.password) orelse "[decryption error]" else "••••••••";
-                labelValue(app, ui, shortDate(app, h.last_used), val, true);
+                const when = shortDate(app, h.last_used);
+                labelValue(app, ui, when, val, true);
+                if (x.probe != null) {
+                    var dn: [32]u8 = undefined;
+                    x.markText(ui, std.fmt.bufPrint(&dn, "detail.history.date{d}", .{i}) catch "", when);
+                }
                 if (cph.view_password and x.hitf(ui, "detail.copy.history{d}", .{i}, x.iconButton(ui, c.CUI_ICON_COPY, "Copy", .{})))
                     requestSecret(app, cph, .{ .copy_history = @intCast(i) });
                 x.end(ui);
@@ -769,11 +791,20 @@ fn meta(app: *App, ui: x.Ui, label: []const u8, value: []const u8) void {
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .gap = 8 }));
     x.text(ui, app.z(label), x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11.5, .width = x.px(120) }));
     x.text(ui, app.z(value), x.o(c.cui_text_opts, .{ .size = 11.5, .nowrap = true, .width = x.fill }));
+    if (x.probe != null) {
+        var nb: [64]u8 = undefined;
+        x.markText(ui, std.fmt.bufPrint(&nb, "detail.meta:{s}", .{label}) catch "", value);
+    }
     x.end(ui);
 }
 
-/// "2026-11-10T09:30:12.345Z" -> "2026-11-10 09:30 UTC"
+/// "2026-11-10T09:30:12.345Z" in the Mac's locale and time zone, as they
+/// are at this frame ("10 Nov 2026 at 15:15"); "2026-11-10 09:30 UTC" if
+/// macOS cannot format it.
 fn shortDate(app: *App, iso: []const u8) []const u8 {
+    const buf = app.fa().alloc(u8, 96) catch return iso;
+    const n = c.bwp_format_date(iso.ptr, iso.len, buf.ptr, buf.len);
+    if (n > 0) return buf[0..n];
     if (iso.len >= 16 and iso[10] == 'T')
         return std.fmt.allocPrint(app.fa(), "{s} {s} UTC", .{ iso[0..10], iso[11..16] }) catch iso;
     return iso;

@@ -1,0 +1,10 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+FAIL harness rw
+shot /Users/art/projects/bitwarden-cui/tmp/gui-e2e/out/rw-01-read.png
+shot /Users/art/projects/bitwarden-cui/tmp/gui-e2e/out/rw-02-edit.png
+shot /Users/art/projects/bitwarden-cui/tmp/gui-e2e/out/rw-03-create.png
+harness: after create, selected ''
+harness: rw failed (screen vault)
+shot /Users/art/projects/bitwarden-cui/tmp/gui-e2e/out/fail.png
+
+0 passed, 1 failed

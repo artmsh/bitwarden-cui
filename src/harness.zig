@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
 
     // rw: tall enough that the whole item window is on screen
     if (std.mem.eql(u8, mode, "rw")) H = 1500;
-    if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3")) H = 900;
+    if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3") or std.mem.eql(u8, mode, "r4")) H = 900;
     x.probe = &probe;
     app = try App.create(secure.allocator, io, env.get("BWCUI_HOME"), env.get("HOME") orelse "/tmp");
     defer app.destroy();
@@ -287,6 +287,8 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, mode, "rw")) return readWrite(&pw);
     if (std.mem.eql(u8, mode, "regress")) return regress(&pw);
     if (std.mem.eql(u8, mode, "r3")) return round3(&pw);
+    if (std.mem.eql(u8, mode, "r4")) return round4(&pw);
+    if (std.mem.eql(u8, mode, "sidebar")) return sidebarChecks(&pw);
     if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
     if (std.mem.eql(u8, mode, "login-error")) return loginError(&pw, env.get("HARNESS_SERVER") orelse fail("HARNESS_SERVER"));
 
@@ -1413,4 +1415,323 @@ fn round3(pw: *const Masked) void {
     c.bwp_clipboard_set("", 0, false, 0);
     c.bwp_clipboard_use(null);
     std.debug.print("r3: done\n", .{});
+}
+
+fn touch(name: []const u8) void {
+    var b: [512]u8 = undefined;
+    const path = std.fmt.bufPrint(&b, "{s}/{s}", .{ out_dir, name }) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "" }) catch {};
+}
+
+fn waitFor(name: []const u8) bool {
+    var b: [512]u8 = undefined;
+    const path = std.fmt.bufPrint(&b, "{s}/{s}", .{ out_dir, name }) catch return false;
+    return waitFile(path, 120);
+}
+
+/// A background sync as the window gaining focus starts one, `ago_ms`
+/// after the last; returns the syncs it completed.
+fn focusSync(ago_ms: i64) u32 {
+    const before = app.syncs;
+    app.sync_started_ms -= ago_ms;
+    c.bwp_test_post_events(c.BWP_EV_FOCUSED);
+    frames(3);
+    _ = waitIdle(60);
+    frames(3);
+    return app.syncs - before;
+}
+
+fn statusText(a: std.mem.Allocator) []const u8 {
+    frames(2);
+    return a.dupe(u8, probe.text("status.sync") orelse "") catch "";
+}
+
+/// Times in the Mac's zone and background sync (tests/gui-r4.sh), on the
+/// items the script prepared; it renames and deletes items on cue (files in
+/// <out-dir>). Writes <out-dir>/r4.json.
+fn round4(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+    const unlock_syncs = app.syncs;
+
+    // ---- times: the zone the harness started in (TZ), then another one
+    // set while the window is open
+    _ = selectNamed("r4 time") orelse return fail("no item 'r4 time'");
+    app.vault.show_history = true;
+    frames(5);
+    const v = &(app.session.vault orelse return fail("no vault"));
+    var iso_upd: []const u8 = "";
+    var iso_cre: []const u8 = "";
+    var iso_hist: []const u8 = "";
+    for (v.ciphers) |*cph| if (app.vault.selected.eql(cph.id)) {
+        iso_upd = a.dupe(u8, cph.revision_date) catch "";
+        iso_cre = a.dupe(u8, cph.creation_date) catch "";
+        if (cph.history.len > 0) iso_hist = a.dupe(u8, cph.history[0].last_used) catch "";
+    };
+    _ = scrollTo("detail.meta:Updated");
+    const upd1 = a.dupe(u8, probe.text("detail.meta:Updated") orelse "") catch "";
+    const cre1 = a.dupe(u8, probe.text("detail.meta:Created") orelse "") catch "";
+    const hist1 = a.dupe(u8, probe.text("detail.history.date0") orelse "") catch "";
+    c.harness_set_timezone("America/St_Johns");
+    frames(3);
+    const upd2 = a.dupe(u8, probe.text("detail.meta:Updated") orelse "") catch "";
+
+    // ---- background sync
+    const gap = App.sync_gap_ms;
+    const in_gap = focusSync(0);
+    // changed elsewhere while the window was in the background: the
+    // selection stays on the item, under its new name
+    const keep_id = a.dupe(u8, selectNamed("r4 keep") orelse return fail("no item 'r4 keep'")) catch "";
+    const active0 = app.last_active_ms;
+    const toasts0 = probe.toasts;
+    touch("ready-rename");
+    if (!waitFor("renamed")) return fail("the script did not rename");
+    const after_gap = focusSync(gap);
+    const kept = app.vault.selected.eql(keep_id);
+    const kept_name = a.dupe(u8, selectedName()) catch "";
+    const listed_renamed = listed("r4 keep renamed");
+    const quiet_ok = probe.toasts == toasts0;
+    const active_same = app.last_active_ms == active0;
+
+    // while the window keeps focus: every sync_every_ms
+    c.bwp_test_force_key(0);
+    const not_key = focusSyncNoEvent(App.sync_every_ms);
+    c.bwp_test_force_key(1);
+    const key_due = focusSyncNoEvent(App.sync_every_ms);
+    const key_early = focusSyncNoEvent(App.sync_every_ms / 2);
+    c.bwp_test_force_key(0);
+
+    // the server unreachable: the status line says so, no toast; Retry
+    const status_ok = statusText(a);
+    const saved_env = app.session.env;
+    app.session.env = core.api.Env.fromBase(app.session.gpa, "https://127.0.0.1:9") catch return fail("env");
+    const toasts1 = probe.toasts;
+    _ = focusSync(gap);
+    const status_failed = statusText(a);
+    const fail_toasts = probe.toasts - toasts1;
+    const err_text = a.dupe(u8, std.mem.sliceTo(&app.sync_error, 0)) catch "";
+    app.session.env = saved_env;
+    const retry_shown = onScreen("status.retry");
+    if (retry_shown) click("status.retry");
+    _ = waitIdle(60);
+    const status_retried = statusText(a);
+
+    // the selected item deleted elsewhere
+    _ = selectNamed("r4 gone") orelse return fail("no item 'r4 gone'");
+    touch("ready-delete");
+    if (!waitFor("deleted")) return fail("the script did not delete");
+    _ = focusSync(gap);
+    const gone_selected = a.dupe(u8, selectedName()) catch "";
+
+    // locked: nothing, focus or not
+    app.lockNow();
+    frames(3);
+    const s_locked = app.syncs;
+    c.bwp_test_force_key(1);
+    app.sync_started_ms -= App.sync_every_ms;
+    c.bwp_test_post_events(c.BWP_EV_FOCUSED);
+    frames(10);
+    sleepMs(300);
+    frames(5);
+    const locked_syncs = app.syncs - s_locked;
+    const locked_idle = app.worker.idle();
+    c.bwp_test_force_key(-1);
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .iso_updated = iso_upd,
+        .iso_created = iso_cre,
+        .iso_history = iso_hist,
+        .updated = upd1,
+        .created = cre1,
+        .history = hist1,
+        .updated_after_tz = upd2,
+        .unlock_syncs = unlock_syncs,
+        .focus_in_gap = in_gap,
+        .focus_after_gap = after_gap,
+        .selection_kept = kept,
+        .selected_name = kept_name,
+        .listed_renamed = listed_renamed,
+        .no_toast = quiet_ok,
+        .activity_untouched = active_same,
+        .key_not = not_key,
+        .key_due = key_due,
+        .key_early = key_early,
+        .status_ok = status_ok,
+        .status_failed = status_failed,
+        .fail_toasts = fail_toasts,
+        .sync_error = err_text,
+        .retry_shown = retry_shown,
+        .status_retried = status_retried,
+        .gone_selected = gone_selected,
+        .locked_syncs = locked_syncs,
+        .locked_idle = locked_idle,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/r4.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write r4.json");
+}
+
+/// Frames with no event, the last sync `ago_ms` ago: the syncs completed.
+fn focusSyncNoEvent(ago_ms: i64) u32 {
+    const before = app.syncs;
+    app.sync_started_ms = app.nowMsPub() - ago_ms;
+    frames(3);
+    _ = waitIdle(60);
+    frames(3);
+    return app.syncs - before;
+}
+
+/// Wheel over the sidebar until the widget is wholly inside its scroll area
+/// (above the status line), down (dir < 0) or up (dir > 0).
+fn sidebarScrollTo(name: []const u8, dir: f32) bool {
+    return wheelUntil(name, 100, @as(f32, @floatFromInt(H)) / 2, dir, "status.lock");
+}
+
+/// Wheel at (mx, my) until the widget is laid out wholly on screen, below
+/// y 60 and above the widget `floor` (if any); dir < 0 scrolls down.
+fn wheelUntil(name: []const u8, mx: f32, my: f32, dir: f32, floor: ?[]const u8) bool {
+    var i: usize = 0;
+    while (i < 400) : (i += 1) {
+        frames(2);
+        if (probe.find(name)) |r| {
+            const bottom: f32 = if (floor) |f| (if (probe.find(f)) |q| q.y - 2 else return false) else @floatFromInt(H);
+            if (r.h > 0 and r.y >= 60 and r.y + r.h <= bottom) return true;
+        }
+        c.cui_input_mouse_move(ui, mx, my);
+        step();
+        c.cui_input_scroll(ui, 0, dir * 3);
+        settle(name);
+    }
+    return false;
+}
+
+/// Frames until the widget stops moving (CUI animates scrolling).
+fn settle(name: []const u8) void {
+    var last: f32 = -1e9;
+    var i: usize = 0;
+    while (i < 120) : (i += 1) {
+        step();
+        const y = if (probe.find(name)) |r| r.y else -1e9;
+        if (y == last) return;
+        last = y;
+    }
+}
+
+/// The sidebar with many folders (tests/gui-sidebar.sh): every filter
+/// reachable by scrolling, the status line and Lock in place, the scroll
+/// position kept over a sync, long names inside the sidebar, and the
+/// Folders dialog's list. Writes <out-dir>/sidebar.json.
+fn sidebarChecks(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+    frames(5);
+    const v = &(app.session.vault orelse return fail("no vault"));
+    const nf = v.folders.len;
+    if (nf == 0) return fail("no folders");
+    // copies: a sync frees the vault these point into
+    const last_id = a.dupe(u8, v.folders[nf - 1].id) catch return;
+    const last_name = a.dupe(u8, v.folders[nf - 1].name) catch return;
+    const last_mark = std.fmt.allocPrint(a, "nav:{s}", .{last_name[0..@min(last_name.len, 59)]}) catch return;
+    var long_mark: []const u8 = "";
+    for (v.folders) |f| if (f.name.len > 80) {
+        long_mark = std.fmt.allocPrint(a, "nav:{s}", .{f.name[0..59]}) catch "";
+    };
+    shot("sb-top.png");
+    const top_all = onScreen("nav:All items");
+    const trash_at_start = onScreen("nav:Trash");
+    const status_at_start = onScreen("status.lock");
+
+    // a frame's cost with every folder laid out
+    const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+    frames(60);
+    const frame_us = @divFloor(std.Io.Clock.awake.now(io).toNanoseconds() - t0, 60 * 1000);
+
+    // down to the end: Trash, above the status line, which stays put
+    const status0 = probe.find("status.lock") orelse return fail("no status line");
+    const trash_reached = sidebarScrollTo("nav:Trash", -1);
+    shot("sb-bottom.png");
+    const status1 = probe.find("status.lock") orelse return fail("no status line");
+    const status_still = status1.y == status0.y and onScreen("status.lock");
+    // more wheel past the end: Trash stays at the bottom, no blank space
+    const trash_before = probe.find("nav:Trash").?;
+    for (0..30) |_| {
+        c.cui_input_scroll(ui, 0, -10);
+        frames(2);
+    }
+    settle("nav:Trash");
+    const trash_after = probe.find("nav:Trash") orelse trash_before;
+    const no_overscroll = @abs(trash_after.y - trash_before.y) < 1;
+
+    // the last folder: click it, then a sync keeps the scroll position
+    const last_reached = sidebarScrollTo(last_mark, 1) or sidebarScrollTo(last_mark, -1);
+    if (last_reached) click(last_mark);
+    frames(5);
+    const filtered = app.vault.filter == .folder and app.vault.filter_id.eql(last_id);
+    const before_sync = probe.find(last_mark) orelse c.cui_rect{};
+    app.syncNow();
+    _ = waitIdle(60);
+    frames(5);
+    const after_sync = probe.find(last_mark) orelse c.cui_rect{};
+    const scroll_kept = @abs(after_sync.y - before_sync.y) < 1;
+    const still_filtered = app.vault.filter == .folder and app.vault.filter_id.eql(last_id);
+
+    // a long name stays inside the sidebar (232 px)
+    var long_fits = true;
+    var long_w: f32 = 0;
+    if (long_mark.len > 0) {
+        _ = sidebarScrollTo(long_mark, 1);
+        if (probe.find(long_mark)) |r| {
+            long_w = r.w;
+            long_fits = r.x >= 0 and r.x + r.w <= 232;
+        } else long_fits = false;
+    }
+    shot("sb-long.png");
+
+    // back to the top
+    const top_back = sidebarScrollTo("nav:All items", 1);
+
+    // the Folders dialog lists them all in its own scroll area
+    app.folders_ui.open = true;
+    frames(5);
+    var dmark_buf: [32]u8 = undefined;
+    const dmark = std.fmt.bufPrint(&dmark_buf, "folders.rename{d}", .{nf - 1}) catch "";
+    // rows outside its scroll area are not laid out: wheel over the list
+    var dialog_last = false;
+    frames(20);
+    if (probe.find("folders.rename0")) |r0| {
+        dialog_last = wheelUntil(dmark, r0.x - 100, r0.y + 20, -1, null);
+    }
+    shot("sb-dialog.png");
+    app.folders_ui.open = false;
+    frames(3);
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .folders = nf,
+        .top_all = top_all,
+        .trash_at_start = trash_at_start,
+        .status_at_start = status_at_start,
+        .frame_us = frame_us,
+        .trash_reached = trash_reached,
+        .status_still = status_still,
+        .no_overscroll = no_overscroll,
+        .last_reached = last_reached,
+        .filtered = filtered,
+        .scroll_kept = scroll_kept,
+        .still_filtered = still_filtered,
+        .long_fits = long_fits,
+        .long_w = long_w,
+        .top_back = top_back,
+        .dialog_last = dialog_last,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/sidebar.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write sidebar.json");
 }

@@ -1,0 +1,27 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   time: updated (2026-11-13T09:00:08.261523Z) shows in Kathmandu time: '13 Nov 2026 at 14:45'
+ok   time: created (2026-11-13T09:00:08.261412Z) shows in Kathmandu time: '13 Nov 2026 at 14:45'
+ok   time: history (2025-07-04T23:50:00.000000Z) shows in Kathmandu time: '5 Jul 2025 at 05:35'
+ok   time: a zone change in System Settings shows at the next frame: '13 Nov 2026 at 05:30'
+ok   sync: unlock syncs once
+ok   sync: focus within 5 minutes of a sync does not sync
+ok   sync: focus 5 minutes after one syncs
+ok   sync: the change from elsewhere is listed
+ok   sync: the selection stays on the item
+ok   sync: under its new name
+ok   sync: no toast for a background sync
+ok   sync: it does not count as activity (auto-lock)
+ok   sync: 15 minutes without focus: none
+ok   sync: 15 minutes with focus: one
+ok   sync: 7.5 minutes with focus: none
+ok   sync: the status line after a good one
+ok   sync: unreachable server: the status line says so
+ok   sync: and no toast
+ok   sync: the reason is kept for the tooltip (Cannot reach the server: the connection was refused.)
+ok   sync: Retry is offered
+ok   sync: Retry clears it
+ok   sync: an item deleted elsewhere leaves the selection ('')
+ok   sync: none while locked, focus or not
+ok   sync: the worker stays idle while locked
+
+24 passed, 0 failed

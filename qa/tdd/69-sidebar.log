@@ -1,0 +1,10 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+created 300 folders
+FAIL harness sidebar
+shot /Users/art/projects/bitwarden-cui/tmp/gui-sidebar/out/sb-top.png
+shot /Users/art/projects/bitwarden-cui/tmp/gui-sidebar/out/sb-bottom.png
+harness: widget 'nav:Work' is off screen (10,10301 212x32)
+harness: rw failed (screen vault)
+shot /Users/art/projects/bitwarden-cui/tmp/gui-sidebar/out/fail.png
+
+0 passed, 1 failed

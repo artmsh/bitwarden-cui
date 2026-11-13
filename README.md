@@ -10,7 +10,7 @@
 <p align="center"><sub>The test account's GitHub item, drawn by the software renderer in the headless test harness with fixture data (<a href="docs/images/capture.sh">docs/images/capture.sh</a>).</sub></p>
 
 > [!WARNING]
-> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 159 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
+> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 198 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
 
 ## Features
 
@@ -25,6 +25,7 @@
   - KDFs: PBKDF2 and Argon2id.
   - Two-step login: authenticator app, email, YubiKey OTP, security keys and passkeys (WebAuthn), and personal or organization Duo.
   - Offline unlock from the encrypted copy of the last sync.
+  - Sync in the background: at unlock, when the window gains focus at least 5 minutes after the last sync, and every 15 minutes while it keeps focus; never while locked. The selected item stays selected; one moved to the trash elsewhere closes. A failed background sync shows "Sync failed" and Retry in the sidebar's status line, with the reason in its tooltip, instead of a toast.
   - When the server ends the session (another device revoked it, or the master password changed there), the master password logs in again over the vault, and an open edit survives. "Log out" there keeps the offline copy until the next login.
 - **Locking, clipboard and certificates.**
   - The vault locks after 15 minutes (configurable) without input in the window.
@@ -32,6 +33,7 @@
   - Copied secrets are marked concealed and cleared after 30 seconds, or sooner when the vault locks or the app quits.
   - The window refuses to close or quit while the item editor has unsaved changes. Escape, a click outside or the close button closes an unchanged editor; with changes, the first one warns and a second one, with nothing changed in between, discards them. A popup or the generator over the editor takes its own Escape. A signal (SIGTERM, SIGINT, SIGHUP) still quits.
   - A lock throws away unsaved changes in the editor and says so on the lock screen.
+  - Dates (updated, created, password history) show in the Mac's time zone and date format, and follow a change to either while the app runs. The CLI keeps the server's UTC ISO-8601 dates, as `bw` does.
   - Search ignores case (Unicode simple lowercase, Basic Multilingual Plane) and matches decomposed text (NFD, as in macOS file names) with composed text.
   - Text in any common script shows: glyphs the embedded fonts lack come from macOS system fonts (Arial, Menlo, Mshtakan, Tahoma, Kohinoor, Arial Unicode, Hiragino), mapped from disk. Hebrew and Arabic are laid out right to left and Arabic letters join; emoji and combining accents draw. Devanagari and other Indic scripts show without reordering or conjuncts.
   - macOS checks each server certificate, the same evaluation Safari uses, so trust settings and the login keychain apply.
@@ -87,6 +89,8 @@ Each suite checks one thing:
 - `tests/cli.sh` checks CLI argument and draft validation, partial edits, edit conflicts, concurrent writes, network errors, `dump` against `bw get item`, and an organization member's read-only and hidden-password collections (the member from `tests/fixtures/add_member.py`).
 - `tests/gui-e2e.sh` checks reads and edits made through the window.
 - `tests/gui-r3.sh` checks text in other scripts (ink where the text is, per script), search folding, re-prompted notes, hidden passwords in the editor, card brands, items deleted elsewhere while edited, and an expired session.
+- `tests/gui-r4.sh` checks times in the Mac's time zone (and a zone change while open) and background sync: focus, the 5- and 15-minute intervals, a change made elsewhere, an unreachable server, Retry, and nothing while locked.
+- `tests/gui-sidebar.sh` checks the sidebar with 300 extra folders: wheel scrolling to the end and back, the status line in place, a long name inside the sidebar, the scroll position and filter kept over a sync, and the Folders dialog's list.
 - `tests/gui-regress.sh` checks the window with oversized items and long pastes, odd names, custom fields past the 16th, re-prompt on old passwords, Escape and unsaved changes, focus, search, lock, and an edit that races another client.
 - `tests/twofactor-e2e.sh` checks WebAuthn and the Duo redirect.
 - `tests/memscan.sh` checks for secrets left in memory after lock.

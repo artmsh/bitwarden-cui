@@ -8,7 +8,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include "macos.h"
 
@@ -21,6 +23,9 @@ static void wipe(void *p, size_t n) {
 
 static NSWindow *g_window;
 static _Atomic uint32_t g_events;
+/* built for the locale and time zone of the moment; dropped when either
+ * changes (BWPObserver clockChanged:) */
+static NSDateFormatter *g_date_fmt;
 
 @interface BWPObserver : NSObject <ASWebAuthenticationPresentationContextProviding>
 @end
@@ -30,6 +35,7 @@ static _Atomic uint32_t g_events;
 - (void)screenLocked:(NSNotification *)n { (void)n; [self note:BWP_EV_SCREEN_LOCKED]; }
 - (void)sessionResigned:(NSNotification *)n { (void)n; [self note:BWP_EV_SESSION_RESIGNED]; }
 - (void)resignedKey:(NSNotification *)n { (void)n; bwp_secure_input(false); }
+- (void)becameKey:(NSNotification *)n { (void)n; [self note:BWP_EV_FOCUSED]; }
 /* Quit (Cmd-Q, the Dock, a quit Apple event at logout) goes through
  * -[NSApplication terminate:], which exits without returning to the app's
  * own shutdown: clear a copied secret here. */
@@ -37,6 +43,15 @@ static _Atomic uint32_t g_events;
 - (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)s {
     (void)s;
     return g_window;
+}
+@end
+
+@implementation BWPObserver (Clock)
+- (void)clockChanged:(NSNotification *)n {
+    (void)n;
+    [NSTimeZone resetSystemTimeZone];
+    g_date_fmt = nil;
+    bwp_wake();
 }
 @end
 
@@ -108,6 +123,9 @@ void bwp_init(void *nswindow) {
     [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSWindowDidResignKeyNotification object:g_window];
     [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSApplicationDidResignActiveNotification object:nil];
     [nc addObserver:g_observer selector:@selector(willTerminate:) name:NSApplicationWillTerminateNotification object:nil];
+    [nc addObserver:g_observer selector:@selector(becameKey:) name:NSWindowDidBecomeKeyNotification object:g_window];
+    [nc addObserver:g_observer selector:@selector(clockChanged:) name:NSSystemTimeZoneDidChangeNotification object:nil];
+    [nc addObserver:g_observer selector:@selector(clockChanged:) name:NSCurrentLocaleDidChangeNotification object:nil];
     /* SIGTERM, SIGINT and SIGHUP take the same way out instead of killing
      * the process with a secret still on the pasteboard. Unsaved changes do
      * not stop them: whoever sends one wants the app gone (and would follow
@@ -126,6 +144,45 @@ void bwp_init(void *nswindow) {
 }
 
 uint32_t bwp_take_events(void) { return atomic_exchange(&g_events, 0); }
+
+static int g_force_key = -1;
+bool bwp_window_key(void) {
+    if (g_force_key >= 0) return g_force_key == 1;
+    return g_window && [g_window isKeyWindow];
+}
+void bwp_test_post_events(uint32_t ev) { atomic_fetch_or(&g_events, ev); }
+void bwp_test_force_key(int key) { g_force_key = key; }
+
+/* ---------------- dates ---------------- */
+
+
+size_t bwp_format_date(const char *iso, size_t len, char *buf, size_t cap) {
+    if (cap == 0) return 0;
+    buf[0] = 0;
+    char tmp[40];
+    if (len < 19 || len >= sizeof tmp) return 0;
+    memcpy(tmp, iso, len);
+    tmp[len] = 0;
+    struct tm t = {0};
+    int n = 0;
+    if (sscanf(tmp, "%4d-%2d-%2dT%2d:%2d:%2d%n", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec, &n) != 6 || n != 19)
+        return 0;
+    t.tm_year -= 1900;
+    t.tm_mon -= 1;
+    time_t secs = timegm(&t);
+    @autoreleasepool {
+        if (!g_date_fmt) {
+            g_date_fmt = [[NSDateFormatter alloc] init];
+            g_date_fmt.locale = [NSLocale currentLocale];
+            g_date_fmt.timeZone = [NSTimeZone systemTimeZone];
+            g_date_fmt.dateStyle = NSDateFormatterMediumStyle;
+            g_date_fmt.timeStyle = NSDateFormatterShortStyle;
+        }
+        NSString *s = [g_date_fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)secs]];
+        if (![s getCString:buf maxLength:cap encoding:NSUTF8StringEncoding]) return 0;
+    }
+    return strlen(buf);
+}
 
 void bwp_wake(void) {
     /* NSApplication -postEvent:atStart: may be called from any thread */

@@ -234,7 +234,7 @@ pub fn folders(app: *App, ui: x.Ui, v: *Vault) void {
         } else {
             c.cui_icon(ui, c.CUI_ICON_FOLDER, 15, x.secondary);
             x.text(ui, app.z(folder.name), x.o(c.cui_text_opts, .{ .width = x.fill, .nowrap = true }));
-            if (x.iconButton(ui, c.CUI_ICON_PENCIL, "Rename", .{ .disabled = busy })) {
+            if (x.hitf(ui, "folders.rename{d}", .{i}, x.iconButton(ui, c.CUI_ICON_PENCIL, "Rename", .{ .disabled = busy }))) {
                 f.editing.set(folder.id);
                 core.store.copyZ(&f.edit_name, folder.name);
             }

@@ -42,7 +42,9 @@ void bwp_set_cursor(int cui_cursor);
 /* Wake the UI loop (any thread). */
 void bwp_wake(void);
 
-enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4, BWP_EV_CLOSE_BLOCKED = 8 };
+enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4, BWP_EV_CLOSE_BLOCKED = 8,
+       /* the window became the key window (the user came back to it) */
+       BWP_EV_FOCUSED = 16 };
 /* Level-triggered, every frame: whether a form holds unsaved changes. While
  * it does, quit (Cmd-Q, the Dock) and closing the window are refused and
  * BWP_EV_CLOSE_BLOCKED is reported instead. Logout, power-off and signals
@@ -51,7 +53,18 @@ void bwp_set_unsaved(bool unsaved);
 bool bwp_unsaved(void);
 /* Events since the last call (bit set of BWP_EV_*). */
 uint32_t bwp_take_events(void);
-/* Seconds since the last keyboard or mouse input anywhere in the session. */
+/* Whether the window is the key window now. */
+bool bwp_window_key(void);
+/* Test harness only: report events as if they happened, and pretend the
+ * window is key (1) or not (0); -1 goes back to asking AppKit. */
+void bwp_test_post_events(uint32_t ev);
+void bwp_test_force_key(int key);
+
+/* An ISO-8601 UTC time as the server writes it ("2026-11-10T09:30:12.345Z")
+ * in the Mac's locale and time zone, medium date and short time, as those
+ * settings are now (a change to either takes effect at the next call).
+ * Returns the length written to buf (NUL-terminated), 0 if iso does not parse. */
+size_t bwp_format_date(const char *iso, size_t len, char *buf, size_t cap);
 
 /* Browser session (ASWebAuthenticationSession) that ends on a URL with the
  * given scheme. One at a time. */

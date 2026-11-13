@@ -95,6 +95,13 @@ var last_toast: c_int = 0;
 
 pub fn toast(ui: Ui, title: [*:0]const u8, description: ?[*:0]const u8, tone: c_uint) void {
     last_toast = c.cui_toast_ex(ui, title, &o(c.cui_toast_opts, .{ .description = description, .tone = tone, .duration = 3 }));
+    if (probe) |p| {
+        p.toasts += 1;
+        const t = std.mem.span(title);
+        const n = @min(t.len, p.last_toast.len);
+        @memcpy(p.last_toast[0..n], t[0..n]);
+        p.last_toast_len = n;
+    }
 }
 
 /// Take down the toast on screen (toasts sit bottom-right, over the
@@ -121,18 +128,31 @@ pub fn dialog(ui: Ui, title: [*:0]const u8, open: *bool, opts: c.cui_dialog_opts
 /// widget was laid out, so the harness can click it through CUI's own input
 /// path. Unattached (the app), `mark` is a null check.
 pub const Probe = struct {
-    pub const max = 512;
+    pub const max = 2048;
     names: [max][64]u8 = undefined,
     lens: [max]u8 = @splat(0),
     rects: [max]c.cui_rect = undefined,
     seen: [max]u64 = @splat(0),
+    /// text of widgets marked with markText
+    texts: [max][96]u8 = undefined,
+    tlens: [max]u8 = @splat(0),
     n: usize = 0,
+    /// toasts shown, and the title of the last one
+    toasts: u32 = 0,
+    last_toast: [64]u8 = undefined,
+    last_toast_len: usize = 0,
     /// bumped by the harness before each frame; `find` only returns
     /// widgets drawn in the frame that saw the current value
     frame: u64 = 1,
 
     pub fn find(self: *const Probe, name: []const u8) ?c.cui_rect {
         for (0..self.n) |i| if (self.seen[i] == self.frame and std.mem.eql(u8, self.names[i][0..self.lens[i]], name)) return self.rects[i];
+        return null;
+    }
+
+    /// The text a markText widget showed in the current frame.
+    pub fn text(self: *const Probe, name: []const u8) ?[]const u8 {
+        for (0..self.n) |i| if (self.seen[i] == self.frame and std.mem.eql(u8, self.names[i][0..self.lens[i]], name)) return self.texts[i][0..self.tlens[i]];
         return null;
     }
 
@@ -153,6 +173,7 @@ pub const Probe = struct {
         self.lens[i] = @intCast(nm.len);
         self.rects[i] = r;
         self.seen[i] = self.frame;
+        self.tlens[i] = 0;
     }
 };
 pub var probe: ?*Probe = null;
@@ -168,6 +189,19 @@ pub fn mark(ui: Ui, name: []const u8) void {
 pub fn markLabel(ui: Ui, name: []const u8, label: [*:0]const u8) void {
     const p = probe orelse return;
     p.put(name, c.cui_get_rect(ui, c.cui_make_id(ui, label)));
+}
+
+/// Name the widget just built and record the text it shows (up to 96 bytes).
+pub fn markText(ui: Ui, name: []const u8, shown: []const u8) void {
+    const p = probe orelse return;
+    p.put(name, c.cui_last_rect(ui));
+    const nm = name[0..@min(name.len, 64)];
+    for (0..p.n) |i| if (std.mem.eql(u8, p.names[i][0..p.lens[i]], nm)) {
+        const n = @min(shown.len, p.texts[i].len);
+        @memcpy(p.texts[i][0..n], shown[0..n]);
+        p.tlens[i] = @intCast(n);
+        return;
+    };
 }
 
 pub fn markf(ui: Ui, comptime fmt: []const u8, args: anytype) void {

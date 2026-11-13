@@ -10,4 +10,7 @@ int memscan(const unsigned char *masked, const unsigned char *mask, size_t n, me
 /* harness: drain queued AppKit events; hide from the Dock */
 void harness_pump(void);
 void harness_quiet(void);
+/* harness: switch the process to time zone tz (TZ) and tell Foundation, as
+ * a change in System Settings would */
+void harness_set_timezone(const char *tz);
 #endif

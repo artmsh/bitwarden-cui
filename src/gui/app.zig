@@ -65,6 +65,14 @@ pub const App = struct {
     /// and reload" after an edit conflict)
     reopen: vault_view.Id = .{},
     last_sync_ms: i64 = 0,
+    /// background sync: boot-clock time the last sync was started (by
+    /// anything), the job running was started in the background (its
+    /// failure goes to the status line only), the last failure's reason
+    /// (empty after a good sync), and syncs completed (for the harness)
+    sync_started_ms: i64 = 0,
+    sync_quiet: bool = false,
+    sync_error: [200]u8 = @splat(0),
+    syncs: u32 = 0,
     /// auto-lock: boot-clock time of the last activity in the window, and
     /// CUI's input counter as last seen
     last_active_ms: i64 = 0,
@@ -276,12 +284,37 @@ pub const App = struct {
     fn startQueuedWork(self: *App) void {
         if (self.screen == .vault and self.want_sync and self.worker.idle()) {
             self.want_sync = false;
-            _ = self.submit(Job.init(.sync));
+            _ = self.startSync(false);
         }
     }
 
     pub fn syncNow(self: *App) void {
-        if (!self.submit(Job.init(.sync))) self.want_sync = true;
+        if (!self.startSync(false)) self.want_sync = true;
+    }
+
+    fn startSync(self: *App, quiet: bool) bool {
+        if (!self.submit(Job.init(.sync))) return false;
+        self.sync_started_ms = self.nowMs();
+        self.sync_quiet = quiet;
+        return true;
+    }
+
+    /// No sync closer together than this, however often the window gains focus.
+    pub const sync_gap_ms: i64 = 5 * 60_000;
+    /// While the window keeps focus, a sync this often.
+    pub const sync_every_ms: i64 = 15 * 60_000;
+
+    /// Sync in the background when the user comes back to the window, and
+    /// now and then while it has focus; never while locked, under a dialog
+    /// that waits for the master password, or while other work runs.
+    fn backgroundSync(self: *App, focused: bool) void {
+        if (self.screen != .vault) return;
+        // a frame at least once a minute to notice that a sync is due
+        c.cui_request_wakeup(self.ui, 60);
+        if (self.relogin.open or self.reprompt.open or !self.worker.idle()) return;
+        const since = self.nowMs() - self.sync_started_ms;
+        const due = (focused and since >= sync_gap_ms) or (c.bwp_window_key() and since >= sync_every_ms);
+        if (due) _ = self.startSync(true);
     }
 
     fn handleResult(self: *App) void {
@@ -340,9 +373,16 @@ pub const App = struct {
             .sync => {
                 if (r.ok) {
                     self.last_sync_ms = core.session.unixMs();
+                    self.syncs +%= 1;
+                    self.sync_error[0] = 0;
                     self.reopenEditor();
                 } else {
-                    x.toast(self.ui, "Sync failed", self.z(r.message()), c.CUI_TONE_DANGER);
+                    const m = r.message();
+                    const reason = if (m.len > 0) m else "The sync failed.";
+                    const n = @min(reason.len, self.sync_error.len - 1);
+                    @memcpy(self.sync_error[0..n], reason[0..n]);
+                    self.sync_error[n] = 0;
+                    if (!self.sync_quiet) x.toast(self.ui, "Sync failed", self.z(r.message()), c.CUI_TONE_DANGER);
                 }
             },
             .create => {
@@ -393,6 +433,8 @@ pub const App = struct {
         self.screen = .vault;
         self.vault.reset();
         self.last_sync_ms = core.session.unixMs();
+        self.sync_started_ms = self.nowMs();
+        self.sync_error[0] = 0;
     }
 
     // ---------------- lock / logout ----------------
@@ -415,6 +457,7 @@ pub const App = struct {
 
     pub fn logout(self: *App, message: ?[]const u8) void {
         self.wipeUiSecrets();
+        self.sync_error[0] = 0;
         self.tf.end(self);
         self.worker.requestLogout();
         self.screen = .login;
@@ -507,6 +550,11 @@ pub const App = struct {
         };
         const sleepish: u32 = c.BWP_EV_SLEEP | c.BWP_EV_SCREEN_LOCKED | c.BWP_EV_SESSION_RESIGNED;
         if (ev & sleepish != 0 and self.settings.lock_on_sleep) self.lockNow();
+        self.backgroundSync(ev & c.BWP_EV_FOCUSED != 0);
+    }
+
+    pub fn nowMsPub(self: *App) i64 {
+        return self.nowMs();
     }
 
     /// A clock that keeps counting while the Mac sleeps.

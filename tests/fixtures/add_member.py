@@ -32,8 +32,23 @@ def dec2(key64, s):
 
 
 def login(server, email, password):
+    r = _login(server, email, password)
+    return None if r is None else (r[0], r[2])
+
+
+def login_keys(server, email, password):
+    """(access token, user key)"""
+    r = _login(server, email, password)
+    if r is None:
+        sys.exit(f"cannot log in as {email}")
+    return r[0], r[1]
+
+
+def _login(server, email, password):
     norm = email.strip().lower()
     pre = json.loads(http("POST", f"{server}/identity/accounts/prelogin", {"email": norm})[1])
+    if pre["kdf"] != 0:
+        sys.exit(f"{email}: only PBKDF2 accounts are supported here")
     mk = PBKDF2HMAC(hashes.SHA256(), 32, norm.encode(), pre["kdfIterations"]).derive(password.encode())
     auth = b64(PBKDF2HMAC(hashes.SHA256(), 32, password.encode(), 1).derive(mk))
     st, raw = http("POST", f"{server}/identity/connect/token", form={
@@ -46,7 +61,7 @@ def login(server, email, password):
     stretched = HKDFExpand(hashes.SHA256(), 32, b"enc").derive(mk) + HKDFExpand(hashes.SHA256(), 32, b"mac").derive(mk)
     user_key = dec2(stretched, tok["Key"])
     priv = serialization.load_der_private_key(dec2(user_key, tok["PrivateKey"]), None)
-    return tok["access_token"], priv
+    return tok["access_token"], user_key, priv
 
 
 def main():
