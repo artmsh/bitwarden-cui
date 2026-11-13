@@ -1,0 +1,27 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   read: username
+ok   read: password
+ok   read: password marked concealed on the pasteboard
+ok   read: website 1
+ok   read: website 2
+ok   read: notes (multi-line)
+ok   read: hidden field
+ok   read: verification code (RFC 6238 at copy time)
+ok   edit: username changed
+ok   edit: password changed
+ok   edit: notes changed
+ok   edit: hidden field changed
+ok   edit: website added, others and match kept
+ok   edit: other fields untouched
+ok   edit: old password in history
+ok   edit: hidden field change in history
+ok   edit: TOTP seed kept
+ok   edit: folder kept
+ok   edit: favorite kept
+ok   edit: re-prompt kept
+ok   edit: passwordRevisionDate moved
+ok   edit: item key unchanged
+ok   create: every field reads back in bw, item in the trash
+ok   create: has its own item key
+
+24 passed, 0 failed

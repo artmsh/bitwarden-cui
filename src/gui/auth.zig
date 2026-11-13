@@ -184,7 +184,8 @@ fn startLogin(app: *App, two_factor: ?api.TwoFactorInput) void {
     if (two_factor == null) {
         const url = l.serverUrl();
         if (l.choice == 2 and !std.ascii.startsWithIgnoreCase(url, "https://")) return l.setError("Enter the server address, starting with https://");
-        if (std.mem.indexOfScalar(u8, email, '@') == null) return l.setError("Enter your email address.");
+        if (email.len == 0) return l.setError("Enter your email address.");
+        if (std.mem.indexOfScalar(u8, email, '@') == null) return l.setError("That is not an email address: it needs an @, as in name@example.com.");
         if (pw.len == 0) return l.setError("Enter your master password.");
         core.store.copyZ(&l.server, url);
     }
@@ -384,7 +385,9 @@ pub fn lockScreen(app: *App, ui: x.Ui) void {
         _ = app.submit(Job.init(.touchid_unlock));
     }
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .justify = c.CUI_JUSTIFY_CENTER }));
-    if (x.button(ui, "Log out", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .disabled = busy }))) app.logout(null);
+    // it removes this Mac's offline copy: one click by mistake is too easy
+    if (x.hit(ui, "lock.logout", x.button(ui, "Log out", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .disabled = busy }))))
+        app.confirm.ask(.logout, "", "Log out?", "This Mac's offline copy of the vault and Touch ID unlock are removed. Items stay on the server; you will need your master password and two-step login to log in again.");
     x.end(ui);
 
     if (submit and !busy) {

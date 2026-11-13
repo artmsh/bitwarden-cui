@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
 
     // rw: tall enough that the whole item window is on screen
     if (std.mem.eql(u8, mode, "rw")) H = 1500;
-    if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3") or std.mem.eql(u8, mode, "r4")) H = 900;
+    if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3") or std.mem.eql(u8, mode, "r4") or std.mem.eql(u8, mode, "r5") or std.mem.eql(u8, mode, "r5m")) H = 900;
     x.probe = &probe;
     // the Secure Enclave key answers without a finger here (no one is at
     // the sensor); everything else is the real path
@@ -293,6 +293,8 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, mode, "r4")) return round4(&pw);
     if (std.mem.eql(u8, mode, "sidebar")) return sidebarChecks(&pw);
     if (std.mem.eql(u8, mode, "touchid")) return touchIdChecks(&pw);
+    if (std.mem.eql(u8, mode, "r5")) return round5(&pw);
+    if (std.mem.eql(u8, mode, "r5m")) return round5Member(&pw);
     if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
     if (std.mem.eql(u8, mode, "login-error")) return loginError(&pw, env.get("HARNESS_SERVER") orelse fail("HARNESS_SERVER"));
 
@@ -1903,4 +1905,331 @@ fn touchIdChecks(pw: *const Masked) void {
     }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
     const path = std.fmt.allocPrint(a, "{s}/touchid.json", .{out_dir}) catch return;
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write touchid.json");
+}
+
+// ===================================================================== round 5
+
+const worker_mod = @import("worker.zig");
+
+fn lastToast(a: std.mem.Allocator) []const u8 {
+    return a.dupe(u8, probe.last_toast[0..probe.last_toast_len]) catch "";
+}
+
+fn clipboard(a: std.mem.Allocator) []const u8 {
+    return if (c.bwp_clipboard_get()) |p| a.dupe(u8, std.mem.span(p)) catch "" else "";
+}
+
+/// Start a sync that stays in flight until `releaseSync`.
+fn holdSync() bool {
+    worker_mod.hold_sync.store(true, .release);
+    app.syncNow();
+    frames(3);
+    return app.busyWith(.sync);
+}
+
+fn releaseSync() void {
+    worker_mod.hold_sync.store(false, .release);
+    _ = waitIdle(60);
+    frames(5);
+}
+
+fn cipherNamed(name: []const u8) ?*core.vault.Cipher {
+    const v = &(app.session.vault orelse return null);
+    for (v.ciphers) |*cph| if (!cph.deleted and std.mem.eql(u8, cph.plain_name, name)) return cph;
+    return null;
+}
+
+/// Round-4 findings, as the owner (tests/gui-r5.sh): values with NUL
+/// characters, work started while a sync runs, Touch ID's file gone, Log
+/// out on the lock screen, the login form's email message. Writes
+/// <out-dir>/r5.json.
+fn round5(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    c.bwp_clipboard_use("local.bwcui.harness.r5");
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+    frames(5);
+
+    // ---- R4-02: values with a NUL character cannot be held by the editor
+    var nul_opened = true;
+    var nul_toast: []const u8 = "";
+    if (selectNamed("r5 nul") == null) return fail("no item r5 nul");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    frames(10);
+    nul_opened = app.editor != null;
+    nul_toast = lastToast(a);
+    if (app.editor != null) app.closeEditor();
+    probe.last_toast_len = 0;
+    var nulname_opened = true;
+    var nulname_toast: []const u8 = "";
+    if (selectNamed("\x00r5 nulname") == null) return fail("no item \\0r5 nulname");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    frames(10);
+    nulname_opened = app.editor != null;
+    nulname_toast = lastToast(a);
+    if (app.editor != null) app.closeEditor();
+    // the toasts expire (3 s of frames) before anything is clicked under them
+    frames(200);
+
+    // ---- a save started while a background sync runs waits for it; a
+    // successful save clears an earlier "Sync failed"
+    if (selectNamed("r5 plain") == null) return fail("no item r5 plain");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    frames(10);
+    if (app.editor == null) return fail("editor for r5 plain");
+    replace("editor.notes", "held");
+    const save_held = holdSync();
+    click("editor.save");
+    frames(5);
+    const save_err = a.dupe(u8, editorError()) catch "";
+    const save_waiting = app.editor != null and app.busyWith(.update);
+    probe.last_toast_len = 0;
+    releaseSync();
+    _ = waitIdle(60);
+    frames(5);
+    const save_closed = app.editor == null;
+    const save_toast = lastToast(a);
+    // a failed sync, then a save that works (and syncs): the status line
+    // has no reason to say "Sync failed" any more
+    core.store.copyZ(&app.sync_error, "The server could not be reached.");
+    var sync_failed_cleared = false;
+    if (selectNamed("r5 plain") != null) {
+        key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+        frames(10);
+        if (app.editor != null) {
+            replace("editor.notes", "after");
+            click("editor.save");
+            _ = waitIdle(60);
+            frames(5);
+            sync_failed_cleared = app.editor == null and app.sync_error[0] == 0;
+        }
+    }
+
+    // ---- Move to trash confirmed while a sync runs
+    if (selectNamed("r5 trash") == null) return fail("no item r5 trash");
+    const trash_held = holdSync();
+    var trash_ok_enabled = false;
+    if (onScreen("detail.delete")) {
+        click("detail.delete");
+        frames(5);
+        if (app.confirm.open) {
+            click("confirm.ok");
+            frames(5);
+            trash_ok_enabled = !app.confirm.open;
+        }
+    }
+    releaseSync();
+    _ = waitIdle(60);
+    frames(5);
+    const trash_gone = cipherNamed("r5 trash") == null;
+
+    // ---- the re-prompt confirmed while a sync runs
+    c.bwp_clipboard_set("", 0, false, 0);
+    if (selectNamed("r5 reprompt") == null) return fail("no item r5 reprompt");
+    const rp_held = holdSync();
+    key(c.CUI_KEY_P, c.CUI_MOD_SUPER);
+    frames(5);
+    const rp_asked = app.reprompt.open;
+    if (rp_asked) {
+        pw.typeIn();
+        key(c.CUI_KEY_ENTER, 0);
+        frames(5);
+    }
+    const rp_err = a.dupe(u8, std.mem.sliceTo(&app.reprompt.err, 0)) catch "";
+    releaseSync();
+    _ = waitIdle(60);
+    frames(10);
+    const rp_copied = clipboard(a);
+    c.bwp_clipboard_set("", 0, false, 0);
+
+    // ---- Touch ID switched on while a sync runs
+    var tid_on = false;
+    var tid_toast: []const u8 = "";
+    if (app.touchid_available) {
+        app.settings_ui.open = true;
+        frames(5);
+        _ = holdSync();
+        probe.last_toast_len = 0;
+        if (onScreen("settings.touchid")) click("settings.touchid");
+        frames(5);
+        releaseSync();
+        _ = waitIdle(30);
+        frames(5);
+        tid_on = enrolledOnDisk() and app.touchid_enrolled;
+        tid_toast = lastToast(a);
+        app.settings_ui.open = false;
+        frames(3);
+    }
+
+    // ---- R4-03: Touch ID's file removed behind the app's back
+    var gone_err: []const u8 = "";
+    var gone_button = true;
+    if (tid_on) {
+        app.lockNow();
+        _ = waitIdle(30);
+        frames(5);
+        app.session.store.delete(core.touchid.file);
+        _ = touchIdUnlock();
+        gone_err = lockErr(a);
+        gone_button = onScreen("lock.touchid");
+    } else {
+        app.lockNow();
+        _ = waitIdle(30);
+        frames(5);
+    }
+
+    // ---- Log out on the lock screen asks first
+    const logout_on_screen = onScreen("lock.logout");
+    if (logout_on_screen) click("lock.logout");
+    frames(5);
+    const logout_asked = app.screen == .locked and app.confirm.open;
+    const account_kept = storeHas(a, "account.json");
+    var logged_out = false;
+    if (logout_asked and onScreen("confirm.ok")) {
+        click("confirm.ok");
+        _ = waitIdle(30);
+        frames(5);
+        logged_out = app.screen == .login and !storeHas(a, "account.json");
+    } else {
+        app.logout(null);
+        _ = waitIdle(30);
+        frames(5);
+    }
+
+    // ---- the email field's messages
+    replace("login.email", "not-an-email");
+    replace("login.password", "x");
+    click("login.submit");
+    frames(5);
+    const email_bad = a.dupe(u8, if (app.login.err.get()) |e| std.mem.span(e) else "") catch "";
+    replace("login.email", " ");
+    click("login.submit");
+    frames(5);
+    const email_empty = a.dupe(u8, if (app.login.err.get()) |e| std.mem.span(e) else "") catch "";
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .nul_opened = nul_opened,
+        .nul_toast = nul_toast,
+        .nulname_opened = nulname_opened,
+        .nulname_toast = nulname_toast,
+        .save_held = save_held,
+        .save_err = save_err,
+        .save_waiting = save_waiting,
+        .save_closed = save_closed,
+        .save_toast = save_toast,
+        .sync_failed_cleared = sync_failed_cleared,
+        .trash_held = trash_held,
+        .trash_ok_enabled = trash_ok_enabled,
+        .trash_gone = trash_gone,
+        .rp_held = rp_held,
+        .rp_asked = rp_asked,
+        .rp_err = rp_err,
+        .rp_copied = rp_copied,
+        .touchid_available = app.touchid_available,
+        .tid_on = tid_on,
+        .tid_toast = tid_toast,
+        .gone_err = gone_err,
+        .gone_button = gone_button,
+        .logout_on_screen = logout_on_screen,
+        .logout_asked = logout_asked,
+        .account_kept = account_kept,
+        .logged_out = logged_out,
+        .email_bad = email_bad,
+        .email_empty = email_empty,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/r5.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write r5.json");
+    c.bwp_clipboard_set("", 0, false, 0);
+    c.bwp_clipboard_use(null);
+}
+
+/// Round-4 findings, as the org member of tests/fixtures/add_member.py
+/// (tests/gui-r5.sh): copy shortcuts on a hidden-passwords item, a hidden
+/// card's list line, favorite and folder of a read-only item. Writes
+/// <out-dir>/r5m.json.
+fn round5Member(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    c.bwp_clipboard_use("local.bwcui.harness.r5m");
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+    frames(5);
+
+    // ---- R4-01: nothing the organization hides reaches the clipboard
+    if (selectNamed("r5m hide") == null) return fail("no item r5m hide");
+    c.bwp_clipboard_set("", 0, false, 0);
+    key(c.CUI_KEY_P, c.CUI_MOD_SUPER);
+    frames(5);
+    const copy_p = clipboard(a);
+    key(c.CUI_KEY_T, c.CUI_MOD_SUPER);
+    frames(5);
+    const copy_t = clipboard(a);
+    key(c.CUI_KEY_U, c.CUI_MOD_SUPER);
+    frames(5);
+    const copy_u = clipboard(a);
+    const totp_copy_shown = onScreen("detail.copy.totp");
+    c.bwp_clipboard_set("", 0, false, 0);
+
+    // ---- R4-04: a hidden card's number is not in its list line
+    const card = cipherNamed("r5m card") orelse return fail("no item r5m card");
+    const card_sub = a.dupe(u8, card.plain_sub) catch "";
+
+    // ---- a read-only item: favorite and folder only
+    if (selectNamed("r5m ro") == null) return fail("no item r5m ro");
+    const ro_edit_shown = onScreen("detail.edit");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    frames(10);
+    const ro_editor = app.editor != null;
+    var ro_name_locked = false;
+    var ro_saved_fav = false;
+    var ro_name_after: []const u8 = "";
+    var ro_back = false;
+    if (ro_editor) {
+        replace("editor.name", "r5m hacked");
+        ro_name_locked = std.mem.eql(u8, editorName(), "r5m ro");
+        if (onScreen("editor.favorite")) click("editor.favorite");
+        click("editor.save");
+        _ = waitIdle(60);
+        frames(5);
+        if (cipherNamed("r5m ro")) |cph| ro_saved_fav = cph.favorite and app.editor == null;
+        if (app.editor != null) ro_name_after = a.dupe(u8, editorError()) catch "";
+        if (app.editor != null) app.closeEditor();
+        // and back
+        if (selectNamed("r5m ro") != null) {
+            key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+            frames(10);
+            if (app.editor != null) {
+                click("editor.favorite");
+                click("editor.save");
+                _ = waitIdle(60);
+                frames(5);
+                if (cipherNamed("r5m ro")) |cph| ro_back = !cph.favorite;
+            }
+        }
+    }
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .copy_p = copy_p,
+        .copy_t = copy_t,
+        .copy_u = copy_u,
+        .totp_copy_shown = totp_copy_shown,
+        .card_sub = card_sub,
+        .ro_edit_shown = ro_edit_shown,
+        .ro_editor = ro_editor,
+        .ro_name_locked = ro_name_locked,
+        .ro_saved_fav = ro_saved_fav,
+        .ro_save_err = ro_name_after,
+        .ro_back = ro_back,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/r5m.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write r5m.json");
+    c.bwp_clipboard_set("", 0, false, 0);
+    c.bwp_clipboard_use(null);
 }

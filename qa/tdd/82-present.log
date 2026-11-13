@@ -1,0 +1,8 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   harness went through every screen
+ok   263 frames drawn, 186 put on screen
+ok   every frame equals a full render, on and off screen
+ok   window drawn at 3 sizes
+ok   off-screen surfaces released when idle (2 times), frames after that checked
+
+5 passed, 0 failed

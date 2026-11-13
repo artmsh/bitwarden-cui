@@ -19,6 +19,8 @@ pub const UriDraft = struct { uri: []const u8, match: ?u8 = null };
 pub const CustomDraft = struct {
     name: []const u8,
     value: []const u8,
+    /// the JSON said null (as `dump` writes a value hidden from the member)
+    value_null: bool = false,
     type: vault.CustomFieldType = .text,
     linked_id: ?u32 = null,
 };
@@ -40,6 +42,9 @@ pub const Draft = struct {
     favorite: ?bool = null,
     reprompt: ?bool = null,
     values: [@typeInfo(FieldKind).@"enum".field_names.len]?[]const u8 = @splat(null),
+    /// the values the JSON gave as null (as `dump` writes the ones an
+    /// organization hides), one bit per FieldKind
+    nulls: u64 = 0,
     uris: ?[]const UriDraft = null,
     custom: ?[]const CustomDraft = null,
     /// create only: password history to store with the new item
@@ -58,6 +63,18 @@ pub const Draft = struct {
 
     pub fn has(self: *const Draft, k: FieldKind) bool {
         return self.values[@intFromEnum(k)] != null;
+    }
+
+    pub fn givenNull(self: *const Draft, k: FieldKind) bool {
+        return self.nulls & (@as(u64, 1) << @intCast(@intFromEnum(k))) != 0;
+    }
+
+    /// Only the item's folder and favorite change (what a member with
+    /// read-only access may change: they are the member's own).
+    pub fn onlyFolderFavorite(self: *const Draft) bool {
+        for (self.values) |v| if (v != null) return false;
+        return self.name == null and self.notes == null and self.reprompt == null and
+            self.uris == null and self.custom == null and self.history == null;
     }
 
     /// An update from this draft would keep every value as it is.
@@ -312,6 +329,93 @@ pub fn updateBody(arena: std.mem.Allocator, gpa: std.mem.Allocator, key: *const 
     return std.json.Stringify.valueAlloc(arena, Value{ .object = cipher }, .{});
 }
 
+/// Take out of `d` every value the item has already (`current` as the
+/// server returns it, its values decrypted with `key`): an update then sends
+/// only what changes, and a draft that changes nothing is
+/// `d.changesNothing()`. The lists (websites, custom fields) count as one
+/// value each.
+pub fn dropUnchanged(gpa: std.mem.Allocator, key: *const crypto.SymmetricKey, current: Value, d: *Draft) Error!void {
+    if (current != .object) return error.BadCipher;
+    const kind = std.enums.fromInt(vault.CipherType, jsonx.int(current, "type") orelse return error.BadCipher) orelse return error.BadCipher;
+    const P = struct {
+        /// the plaintext of an EncString or null ("" for none)
+        fn same(g: std.mem.Allocator, k: *const crypto.SymmetricKey, enc: ?Value, want: []const u8) Error!bool {
+            const e: []const u8 = if (enc) |v| switch (v) {
+                .string => |x| x,
+                .null => "",
+                else => return false,
+            } else "";
+            if (e.len == 0) return want.len == 0;
+            const plain = try crypto.decryptStr(g, k, e);
+            defer secure.free(g, plain);
+            return std.mem.eql(u8, plain, want);
+        }
+        fn optInt(v: ?Value) ?i64 {
+            const x = v orelse return null;
+            return if (x == .integer) x.integer else null;
+        }
+    };
+    // an update keeps the server's history (it adds to it itself): what
+    // the JSON says of it (`dump` lists it) changes nothing
+    d.history = null;
+    if (d.name) |n| if (try P.same(gpa, key, jsonx.get(current, "name"), n)) {
+        d.name = null;
+    };
+    if (d.notes) |n| if (try P.same(gpa, key, jsonx.get(current, "notes"), n)) {
+        d.notes = null;
+    };
+    if (d.folder_set) {
+        const have = jsonx.strNonEmpty(current, "folderId");
+        const same = if (have) |h| (if (d.folder_id) |f| std.ascii.eqlIgnoreCase(h, f) else false) else d.folder_id == null;
+        if (same) {
+            d.folder_set = false;
+            d.folder_id = null;
+        }
+    }
+    if (d.favorite) |f| if ((jsonx.boolean(current, "favorite") orelse false) == f) {
+        d.favorite = null;
+    };
+    if (d.reprompt) |r| if (((jsonx.int(current, "reprompt") orelse 0) != 0) == r) {
+        d.reprompt = null;
+    };
+    if (subObjectName(kind)) |sub_name| {
+        const sub = jsonx.object(current, sub_name);
+        for (FieldKind.forType(kind)) |k| {
+            const want = d.values[@intFromEnum(k)] orelse continue;
+            const enc = if (sub) |o| jsonx.get(o, k.info().key) else null;
+            if (try P.same(gpa, key, enc, want)) d.values[@intFromEnum(k)] = null;
+        }
+        if (kind == .login) if (d.uris) |uris| {
+            const have = if (sub) |o| jsonx.array(o, "uris") else &.{};
+            var same = have.len == uris.len;
+            if (same) for (have, uris) |h, u| {
+                if (!try P.same(gpa, key, jsonx.get(h, "uri"), u.uri) or
+                    P.optInt(jsonx.get(h, "match")) != (if (u.match) |m| @as(i64, m) else null))
+                {
+                    same = false;
+                    break;
+                }
+            };
+            if (same) d.uris = null;
+        };
+    }
+    if (d.custom) |fields| {
+        const have = jsonx.array(current, "fields");
+        var same = have.len == fields.len;
+        if (same) for (have, fields) |h, f| {
+            const t = jsonx.int(h, "type") orelse 0;
+            const want_value: []const u8 = if (f.type == .linked) "" else f.value;
+            if (t != @intFromEnum(f.type) or P.optInt(jsonx.get(h, "linkedId")) != (if (f.linked_id) |l| @as(i64, l) else null) or
+                !try P.same(gpa, key, jsonx.get(h, "name"), f.name) or !try P.same(gpa, key, jsonx.get(h, "value"), want_value))
+            {
+                same = false;
+                break;
+            }
+        };
+        if (same) d.custom = null;
+    }
+}
+
 // ---------------------------------------------------------------- drafts from JSON
 
 /// Why the last `draftFromJson` returned error.BadDraft.
@@ -451,7 +555,10 @@ pub fn draftFromJson(a: std.mem.Allocator, j: Value) (error{BadDraft} || std.mem
         const obj = jsonx.get(j, fi.obj) orelse continue;
         if (obj == .null) continue;
         if (obj != .object) return bad("an item's type-specific part (login, card, identity, sshKey) must be an object");
-        if (try strOpt(obj, fi.key, "the values of login, card, identity and sshKey must be strings")) |val| d.set(fk, val);
+        if (try strOpt(obj, fi.key, "the values of login, card, identity and sshKey must be strings")) |val| {
+            d.set(fk, val);
+            if (jsonx.get(obj, fi.key).? == .null) d.nulls |= @as(u64, 1) << @intCast(@intFromEnum(fk));
+        }
     }
     if (jsonx.object(j, "login")) |l| if (jsonx.get(l, "uris")) |uv| {
         var uris: std.ArrayList(UriDraft) = .empty;
@@ -477,6 +584,7 @@ pub fn draftFromJson(a: std.mem.Allocator, j: Value) (error{BadDraft} || std.mem
                 try fields.append(a, .{
                     .name = (try strOpt(f, "name", "fields[].name must be a string")) orelse "",
                     .value = (try strOpt(f, "value", "fields[].value must be a string")) orelse "",
+                    .value_null = if (jsonx.get(f, "value")) |x| x == .null else true,
                     .type = @enumFromInt(@as(u8, @intCast(t))),
                     .linked_id = if (lid) |x| @intCast(x) else null,
                 });
@@ -534,3 +642,36 @@ test "cipher writes carry encryptedFor" {
     try std.testing.expectEqualStrings(uid, jsonx.str(upd, "encryptedFor").?);
 }
 
+
+test "dropUnchanged keeps only what differs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var raw: [64]u8 = @splat(9);
+    var key = try crypto.SymmetricKey.fromBytes(&raw);
+    defer key.wipe();
+    const E = struct {
+        fn e(al: std.mem.Allocator, k: *const crypto.SymmetricKey, s: []const u8) ![]const u8 {
+            return crypto.encrypt(al, k, s);
+        }
+    };
+    const cur_json = try std.fmt.allocPrint(a,
+        \\{{"type":1,"name":"{s}","notes":"{s}","folderId":"F1","favorite":false,"reprompt":0,
+        \\"login":{{"username":"{s}","password":null,"uris":[{{"uri":"{s}","match":null}}]}},
+        \\"fields":[{{"name":"{s}","value":"{s}","type":0,"linkedId":null}}],"edit":true}}
+    , .{ try E.e(a, &key, "n"), try E.e(a, &key, "old notes"), try E.e(a, &key, "u"), try E.e(a, &key, "https://x"), try E.e(a, &key, "f"), try E.e(a, &key, "v") });
+    const current = try std.json.parseFromSliceLeaky(Value, a, cur_json, .{});
+    const in = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"name":"n","notes":"new notes","folderId":"f1","favorite":false,"reprompt":0,
+        \\"login":{"username":"u","password":null,"uris":[{"uri":"https://x","match":null}]},
+        \\"fields":[{"name":"f","value":"v","type":0}],"passwordHistory":[]}
+    , .{});
+    var d = try draftFromJson(a, in);
+    try dropUnchanged(std.testing.allocator, &key, current, &d);
+    try std.testing.expectEqualStrings("new notes", d.notes.?);
+    try std.testing.expect(d.name == null and !d.folder_set and d.favorite == null and d.reprompt == null);
+    try std.testing.expect(d.uris == null and d.custom == null and d.history == null);
+    try std.testing.expect(!d.has(.username) and !d.has(.password));
+    d.notes = null;
+    try std.testing.expect(d.changesNothing());
+}

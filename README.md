@@ -10,7 +10,7 @@
 <p align="center"><sub>The test account's GitHub item, drawn by the software renderer in the headless test harness with fixture data (<a href="docs/images/capture.sh">docs/images/capture.sh</a>).</sub></p>
 
 > [!WARNING]
-> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 221 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
+> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (127 CLI checks, 258 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
 
 ## Features
 
@@ -20,7 +20,9 @@
   - An edit is refused if the item changed on the server after the editor opened it; nothing is overwritten.
   - Organization: folders, favorites, and organization items filtered by collection.
   - Item contents: password history, master-password re-prompt (it also covers notes and old passwords) and TOTP codes.
-  - An organization's "hide passwords" also holds in the editor: the hidden values are not decrypted there, and a save keeps them.
+  - An organization's "hide passwords" also holds in the editor: the hidden values are not decrypted there, and a save keeps them. The view shows no verification code for a hidden authenticator key, the copy shortcuts copy nothing hidden, and a hidden card's list line shows no digits.
+  - A read-only item opens in the editor with only its folder and Favorite changeable, the member's own; they are saved through the server's partial update.
+  - Work started while a background sync runs (a save, a delete, the re-prompt, Touch ID's switch) waits for the sync and then runs.
 - **Accounts.**
   - KDFs: PBKDF2 and Argon2id.
   - Two-step login: authenticator app, email, YubiKey OTP, security keys and passkeys (WebAuthn), and personal or organization Duo.
@@ -41,7 +43,7 @@
   - Only `https://` servers are accepted, and a login must name its server (`https://vault.bitwarden.com` for Bitwarden's cloud). A request with no response bytes for 30 seconds, or still unfinished after 5 minutes, is abandoned, as is an answer over 256 MiB.
 - **Generator.** Random passwords, and passphrases from the EFF large wordlist.
 - **Footprint.** The app bundle is 2.0 MB. With a 1019-item vault unlocked, the app used 55–66 MB of memory. On the same Mac, Bitwarden.app 2026.10.4 used 415–425 MB. [COMPARISON.md](COMPARISON.md) has the method and the login-screen and CPU figures.
-- **CLI.** `bwcui` is built from the same core and is used by the end-to-end tests. Its main commands are `login`, `sync`, `dump`, `create`, `edit`, `delete`, `restore`, `totp`, `folder-create`, `generate` and `logout`. `edit <id> < item.json` changes only the keys the JSON gives: JSON `null` clears a value, a part of another item type or a whole part set to `null` is refused, and JSON that changes nothing sends nothing. If the JSON carries a `revisionDate` other than the server's, the edit is refused unless `--force` is given. `edit` refuses items in the trash, `restore` items not in it, and `delete` takes only `--permanent`. For an organization member, `edit`, `delete` and `restore` refuse read-only items, and in a collection that hides passwords `dump` shows them as `null` and `edit` may not set them.
+- **CLI.** `bwcui` is built from the same core and is used by the end-to-end tests. Its main commands are `login`, `sync`, `dump`, `create`, `edit`, `delete`, `restore`, `totp`, `folder-create`, `generate` and `logout`. `edit <id> < item.json` changes only the keys the JSON gives: JSON `null` clears a value, a part of another item type or a whole part set to `null` is refused, and JSON that changes nothing sends nothing (values equal to the server's count as unchanged, so `dump` output fed back sends nothing). `folder-create` prints the new folder's id. If the JSON carries a `revisionDate` other than the server's, the edit is refused unless `--force` is given. `edit` refuses items in the trash, `restore` items not in it, and `delete` takes only `--permanent`. For an organization member, `delete` and `restore` refuse read-only items and `edit` changes only their `folderId` and `favorite`. In a collection that hides passwords, `dump` shows them as `null`; `edit` keeps a value given as `null` and refuses one that sets it or adds, changes or removes a hidden field.
 
 ## Scope
 
@@ -91,6 +93,7 @@ Each suite checks one thing:
 - `tests/gui-e2e.sh` checks reads and edits made through the window.
 - `tests/gui-r3.sh` checks text in other scripts (ink where the text is, per script), search folding, re-prompted notes, hidden passwords in the editor, card brands, items deleted elsewhere while edited, and an expired session.
 - `tests/gui-r4.sh` checks times in the Mac's time zone (and a zone change while open) and background sync: focus, the 5- and 15-minute intervals, a change made elsewhere, an unreachable server, Retry, and nothing while locked.
+- `tests/gui-r5.sh` checks the round-4 QA findings through the window, as the owner and as the organization member: values with a NUL character (refused by the editor), work started during a sync, a successful change clearing "Sync failed", Touch ID's key file gone, Log out on the lock screen asking first, the login form's email message, the copy shortcuts and the card line under "hide passwords", and folder and Favorite of a read-only item.
 - `tests/gui-touchid.sh` checks Touch ID unlock through the window with the real Secure Enclave: turning it on and off, unlock and sync, re-prompt, the user key gone from memory after lock, cancel, lockout, a damaged enrollment, and Log out. Nobody is at the sensor, so its enclave key has no Touch ID requirement; `tests/touchid-manual.md` is the check with a finger.
 - `tests/gui-sidebar.sh` checks the sidebar with 300 extra folders: wheel scrolling to the end and back, the status line in place, a long name inside the sidebar, the scroll position and filter kept over a sync, and the Folders dialog's list.
 - `tests/gui-regress.sh` checks the window with oversized items and long pastes, odd names, custom fields past the 16th, re-prompt on old passwords, Escape and unsaved changes, focus, search, lock, and an edit that races another client.

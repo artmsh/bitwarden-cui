@@ -1,0 +1,40 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   R4-02: an item with NUL in its values does not open in the editor
+ok   R4-02: and says so (This item cannot be edited here)
+ok   R4-02: nor one whose name starts with NUL
+ok   busy: the sync was in flight
+ok   busy: Save during a sync: no error
+ok   busy: it waits for the sync
+ok   busy: then saves
+ok   busy: Item saved
+ok   a successful save clears 'Sync failed'
+ok   busy: Move to trash confirmed during a sync is taken
+ok   busy: and done
+ok   busy: the re-prompt asks during a sync
+ok   busy: and is not refused
+ok   busy: then copies
+ok   busy: Touch ID switched on during a sync
+ok   R4-03: Touch ID's file gone: the right reason (Touch ID unlock is off: its key is no longer stored on this Mac. Unlock with your master password; you can turn it on again in Settings.)
+ok   R4-03: and its button goes
+ok   lock screen: Log out is there
+ok   lock screen: Log out asks first
+ok   lock screen: asking keeps the account
+ok   lock screen: confirmed, it logs out
+ok   login: text that is not an email says so (That is not an email address: it needs an @, as in name@example.com.)
+ok   login: an empty email
+ok   R4-02: the NUL item is untouched on the server
+ok   busy: the save reached the server
+ok   R4-01: ⌘P copies no hidden password
+ok   R4-01: ⌘T copies no code from a hidden key
+ok   R4-01: ⌘U still copies the username
+ok   R4-01: no verification code shown
+ok   R4-04: a hidden card's list line has no digits (Visa)
+ok   read-only: Edit is offered
+ok   read-only: the editor opens
+ok   read-only: the name cannot be changed
+ok   read-only: Favorite saves
+ok   read-only: no error
+ok   read-only: and back
+ok   read-only: the shared item is untouched
+
+37 passed, 0 failed

@@ -1,0 +1,20 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+created 300 folders
+ok   sidebar: 302 folders loaded
+ok   sidebar: All items on screen at the top
+ok   sidebar: Trash below, out of view
+ok   sidebar: the status line on screen
+ok   sidebar: scrolling reaches Trash, above the status line
+ok   sidebar: the status line does not move
+ok   sidebar: no scrolling past the end
+ok   sidebar: the last folder is reachable
+ok   sidebar: clicking it filters by it
+ok   sidebar: a sync keeps the scroll position
+ok   sidebar: and the filter
+ok   sidebar: a long folder name stays inside the sidebar (width 212)
+ok   sidebar: scrolling back reaches All items
+ok   sidebar: the Folders dialog reaches its last folder
+ok   sidebar: a frame takes 7809 µs (debug build)
+(screenshots: /Users/art/projects/bitwarden-cui/tmp/gui-sidebar/out/sb-*.png)
+
+15 passed, 0 failed

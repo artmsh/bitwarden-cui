@@ -469,12 +469,13 @@ pub const Vault = struct {
             .card => {
                 const brand = if (c.field(.brand)) |b| (self.decryptPlain(&key, b) catch "") else "";
                 var last4: []const u8 = "";
-                if (c.field(.number)) |num| {
+                // an organization's "hide passwords" hides the number, all of it
+                if (c.field(.number)) |num| if (c.view_password) {
                     if (crypto.decryptStr(self.gpa, &key, num)) |n| {
                         defer secure.free(self.gpa, n);
                         if (n.len >= 4) last4 = pa.dupe(u8, n[n.len - 4 ..]) catch "";
                     } else |_| {}
-                }
+                };
                 if (brand.len > 0 and last4.len > 0)
                     c.plain_sub = std.fmt.allocPrint(pa, "{s}, *{s}", .{ brand, last4 }) catch ""
                 else if (last4.len > 0)

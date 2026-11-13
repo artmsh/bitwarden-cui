@@ -1,0 +1,92 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+FAIL R4-02: an item with NUL in its values does not open in the editor
+got:  true
+want: false
+FAIL R4-02: and says so
+got:  
+want: *cannot be edited*
+FAIL R4-02: nor one whose name starts with NUL
+got:  true
+want: false
+ok   busy: the sync was in flight
+FAIL busy: Save during a sync: no error
+got:  Another change is still being saved. Try again in a moment.
+want: 
+FAIL busy: it waits for the sync
+got:  false
+want: true
+FAIL busy: then saves
+got:  false
+want: true
+FAIL busy: Item saved
+got:  
+want: Item saved
+ok   a successful save clears 'Sync failed'
+FAIL busy: Move to trash confirmed during a sync is taken
+got:  false
+want: true
+FAIL busy: and done
+got:  false
+want: true
+FAIL busy: the re-prompt asks during a sync
+got:  false
+want: true
+ok   busy: and is not refused
+FAIL busy: then copies
+got:  
+want: rp-secret
+FAIL busy: Touch ID switched on during a sync
+got:  false
+want: true
+FAIL R4-03: message
+FAIL R4-03: and its button goes
+got:  true
+want: false
+FAIL lock screen: Log out is there
+got:  false
+want: true
+FAIL lock screen: Log out asks first
+got:  false
+want: true
+ok   lock screen: asking keeps the account
+FAIL lock screen: confirmed, it logs out
+got:  false
+want: true
+FAIL login: not-an-email message
+Enter your email address.
+ok   login: an empty email
+ok   R4-02: the NUL item is untouched on the server
+FAIL busy: the save reached the server
+got:  gui-r5 fixture
+want: after
+FAIL R4-01: ⌘P copies no hidden password
+got:  m-pw
+want: 
+FAIL R4-01: ⌘T copies no code from a hidden key
+got:  199513
+want: 
+ok   R4-01: ⌘U still copies the username
+FAIL R4-01: no verification code shown
+got:  true
+want: false
+FAIL R4-04: list line
+Visa, *1111
+FAIL read-only: Edit is offered
+got:  false
+want: true
+FAIL read-only: the editor opens
+got:  false
+want: true
+FAIL read-only: the name cannot be changed
+got:  false
+want: true
+FAIL read-only: Favorite saves
+got:  false
+want: true
+ok   read-only: no error
+FAIL read-only: and back
+got:  false
+want: true
+ok   read-only: the shared item is untouched
+
+9 passed, 28 failed

@@ -83,6 +83,9 @@ pub const App = struct {
     confirm: dialogs.Confirm = .{},
 
     want_sync: bool = false,
+    /// work asked for while the worker was busy (a background sync, mostly):
+    /// it starts as soon as the worker is free
+    queued: ?Job = null,
     /// after the next sync, open this item in the editor again ("Discard
     /// and reload" after an edit conflict)
     reopen: vault_view.Id = .{},
@@ -206,7 +209,10 @@ pub const App = struct {
         switch (self.screen) {
             .login => auth.loginScreen(self, ui),
             .two_factor => auth.twoFactorScreen(self, ui),
-            .locked => auth.lockScreen(self, ui),
+            .locked => {
+                auth.lockScreen(self, ui);
+                dialogs.confirm(self, ui);
+            },
             .vault => {
                 // the vault may be replaced by the worker between frames;
                 // hold the guard while this frame reads it
@@ -217,7 +223,7 @@ pub const App = struct {
                     if (self.editor) |e| editor_mod.dialog(self, ui, v, e);
                     dialogs.reprompt(self, ui, v);
                     dialogs.relogin(self, ui);
-                    dialogs.confirm(self, ui, v);
+                    dialogs.confirm(self, ui);
                     dialogs.folders(self, ui, v);
                 } else {
                     vault_view.emptyScreen(self, ui);
@@ -302,18 +308,48 @@ pub const App = struct {
     // ---------------- worker ----------------
 
     pub fn busy(self: *App) bool {
-        return !self.worker.idle();
+        return !self.worker.idle() or self.queued != null;
     }
 
     pub fn busyWith(self: *App, k: worker_mod.Kind) bool {
+        if (self.queued) |q| if (q.kind == k) return true;
         return self.worker.busyWith() == k;
     }
 
+    /// A change asked for now is taken (started, or queued behind the job
+    /// in flight): what buttons that start one check, so a background sync
+    /// does not grey them out.
+    pub fn canSubmit(self: *App) bool {
+        return self.queued == null;
+    }
+
+    /// Start a job, or queue it behind the one in flight; false (and the
+    /// job is freed) when one is queued already.
     pub fn submit(self: *App, job: Job) bool {
+        if (self.queued == null and !self.worker.idle()) {
+            self.queued = job;
+            return true;
+        }
+        if (self.queued != null) {
+            var j = job;
+            j.deinit();
+            return false;
+        }
         return self.worker.submit(job);
     }
 
+    fn dropQueued(self: *App) void {
+        if (self.queued) |*q| q.deinit();
+        self.queued = null;
+    }
+
     fn startQueuedWork(self: *App) void {
+        if (self.queued != null and self.worker.idle()) {
+            const j = self.queued.?;
+            self.queued = null;
+            _ = self.worker.submit(j);
+            return;
+        }
         if (self.screen == .vault and self.want_sync and self.worker.idle()) {
             self.want_sync = false;
             _ = self.startSync(false);
@@ -343,7 +379,7 @@ pub const App = struct {
         if (self.screen != .vault) return;
         // a frame at least once a minute to notice that a sync is due
         c.cui_request_wakeup(self.ui, 60);
-        if (self.relogin.open or self.reprompt.open or !self.worker.idle()) return;
+        if (self.relogin.open or self.reprompt.open or self.busy()) return;
         const since = self.nowMs() - self.sync_started_ms;
         const due = (focused and since >= sync_gap_ms) or (c.bwp_window_key() and since >= sync_every_ms);
         if (due) _ = self.startSync(true);
@@ -428,14 +464,14 @@ pub const App = struct {
                     self.closeEditor();
                     self.vault.select(r.new_id[0..r.new_id_len]);
                     x.toast(self.ui, "Item added", null, c.CUI_TONE_SUCCESS);
-                    self.last_sync_ms = core.session.unixMs();
+                    self.synced();
                 } else if (self.editor) |e| e.setError(r.message());
             },
             .update => {
                 if (r.ok) {
                     self.closeEditor();
                     x.toast(self.ui, "Item saved", null, c.CUI_TONE_SUCCESS);
-                    self.last_sync_ms = core.session.unixMs();
+                    self.synced();
                 } else if (self.editor) |e| {
                     e.setError(r.message());
                     e.conflict = r.conflict;
@@ -443,6 +479,7 @@ pub const App = struct {
             },
             .delete, .restore => {
                 if (r.ok) {
+                    self.synced();
                     x.toast(self.ui, switch (r.kind) {
                         .restore => "Item restored",
                         else => "Item deleted",
@@ -450,6 +487,7 @@ pub const App = struct {
                 } else x.toast(self.ui, "The change failed", self.z(r.message()), c.CUI_TONE_DANGER);
             },
             .folder_create, .folder_rename, .folder_delete => {
+                if (r.ok) self.synced();
                 if (r.ok) x.toast(self.ui, "Folders updated", null, c.CUI_TONE_SUCCESS) else x.toast(self.ui, "The folder change failed", self.z(r.message()), c.CUI_TONE_DANGER);
             },
             .logout => {},
@@ -464,6 +502,12 @@ pub const App = struct {
                 x.toast(self.ui, "Touch ID unlock is off", null, c.CUI_TONE_SUCCESS);
             },
         }
+    }
+
+    /// A change went through: the session synced after it.
+    fn synced(self: *App) void {
+        self.last_sync_ms = core.session.unixMs();
+        self.sync_error[0] = 0;
     }
 
     fn afterLogin(self: *App) void {
@@ -531,6 +575,7 @@ pub const App = struct {
     }
 
     fn wipeUiSecrets(self: *App) void {
+        self.dropQueued();
         self.closeEditor();
         self.relogin.close();
         self.gen.wipe();

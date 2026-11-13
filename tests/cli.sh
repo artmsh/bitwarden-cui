@@ -281,6 +281,20 @@ for n in "" "   " "$(printf 'a%.0s' {1..1001})"; do
 done
 [[ $($cui sync | grep -o '[0-9]* folders') == $nf ]] && ok "m7: no folder created" || bad "m7: a folder was created"
 
+# R4: an edit that changes nothing sends nothing (README), however it is said
+noop=$(mk '{"type":1,"name":"cli.sh noop","notes":"n","login":{"username":"u","password":"p","uris":[{"uri":"https://noop.example","match":null}]},"fields":[{"name":"f","value":"v","type":0}]}')
+rev0=$($cui dump-cached | jq -r --arg id $noop '.[] | select(.id==$id) | .revisionDate')
+for j in '{"name":"cli.sh noop"}' '{"login":{"username":"u"}}' '{"notes":"n","favorite":false,"folderId":null}' \
+         '{"login":{"uris":[{"uri":"https://noop.example","match":null}]}}' '{"fields":[{"name":"f","value":"v","type":0}]}'; do
+  print -r -- $j > $tmp/noop.json; IN=$tmp/noop.json run $cui edit $noop
+  [[ $rc == 0 && $err == *"changes nothing"* ]] && ok "R4: edit $j changes nothing" || bad "R4: edit $j" "rc=$rc $err"
+done
+$cui dump-cached | jq -c --arg id $noop '.[] | select(.id==$id)' > $tmp/noop.json
+IN=$tmp/noop.json run $cui edit $noop
+[[ $rc == 0 && $err == *"changes nothing"* ]] && ok "R4: dump fed back to edit changes nothing" || bad "R4: dump fed back" "rc=$rc $err"
+[[ $($cui dump | jq -r --arg id $noop '.[] | select(.id==$id) | .revisionDate') == $rev0 ]] \
+  && ok "R4: the server's revision did not move" || bad "R4: an edit that changes nothing reached the server"
+
 # R3-08: an org member's permissions, refused by the client in its own words
 # (tests/fixtures/add_member.py: "Read-only" read-only, "Hidden passwords" hidden)
 if [[ -n ${BWCUI_TEST_MEMBER_PASSWORD:-} ]]; then
@@ -304,18 +318,37 @@ if [[ -n ${BWCUI_TEST_MEMBER_PASSWORD:-} ]]; then
       && ok "R3-08: dump keeps the visible values" || bad "R3-08: dump lost visible values" "$hide"
     run $cui totp $hp; clean_fail "R3-08: totp of a hidden-passwords item" "hidden"
     # dump's nulls fed back to edit would clear the hidden values: refused
-    for j in '{"login":{"password":null}}' '{"login":{"totp":"x"}}' '{"fields":[]}'; do
+    for j in '{"login":{"password":""}}' '{"login":{"totp":"x"}}' '{"fields":[]}' '{"fields":[{"name":"h","value":"guess","type":1},{"name":"t","value":"plain-field","type":0}]}'; do
       print -r -- $j > $tmp/hp.json; IN=$tmp/hp.json run $cui edit $hp; clean_fail "R3-08: edit $j of a hidden-passwords item" "hidden"
     done
     print -r -- '{"name":"cli.sh hide renamed"}' > $tmp/hp.json
     IN=$tmp/hp.json run $cui edit $hp; [[ $rc == 0 ]] && ok "R3-08: rename of a hidden-passwords item" || bad "R3-08: rename" "$err"
+    # R4: what dump gives, fed back, keeps what the member cannot see
+    $cui dump | jq -c --arg id $hp '.[] | select(.id==$id)' > $tmp/hp.json
+    IN=$tmp/hp.json run $cui edit $hp
+    [[ $rc == 0 && $err == *"changes nothing"* ]] && ok "R4: dump of a hidden-passwords item fed back changes nothing" || bad "R4: dump fed back" "rc=$rc $err"
+    jq -c '.notes = "member note" | (.fields[] | select(.name=="t") | .value) = "plain-2"' $tmp/hp.json > $tmp/hp2.json
+    IN=$tmp/hp2.json run $cui edit $hp
+    [[ $rc == 0 ]] && ok "R4: an edited dump of a hidden-passwords item saves" || bad "R4: edited dump" "$err"
+    # R4: a read-only item: favorite and folder are the member's own
+    fid=$($cui folder-create "cli.sh member folder")
+    [[ $fid == *-*-*-*-* ]] && ok "R4: folder-create prints the folder's id" || bad "R4: folder-create printed '$fid'"
+    print -r -- "{\"favorite\":true,\"folderId\":\"$fid\"}" > $tmp/ro.json
+    IN=$tmp/ro.json run $cui edit $ro; [[ $rc == 0 ]] && ok "R4: favorite and folder of a read-only item" || bad "R4: favorite/folder of a read-only item" "$err"
+    [[ $($cui dump-cached | jq -c --arg id $ro '.[] | select(.id==$id) | [.favorite, .folderId]') == "[true,\"$fid\"]" ]] \
+      && ok "R4: they stick" || bad "R4: favorite/folder not set" "$($cui dump-cached | jq -c --arg id $ro '.[] | select(.id==$id) | [.favorite, .folderId]')"
+    print -r -- '{"favorite":false,"folderId":null}' > $tmp/ro.json
+    IN=$tmp/ro.json run $cui edit $ro; [[ $rc == 0 ]] && ok "R4: and back" || bad "R4: favorite/folder back" "$err"
+    print -r -- '{"favorite":true,"name":"cli.sh ro changed"}' > $tmp/ro.json
+    IN=$tmp/ro.json run $cui edit $ro; clean_fail "R4: favorite with a rename of a read-only item" "read-only"
   fi
+  python3 -I $root/tests/fixtures/folders.py "$BWCUI_TEST_SERVER" "$BWCUI_TEST_MEMBER_EMAIL" "$BWCUI_TEST_MEMBER_PASSWORD" remove "cli.sh member" >/dev/null
   export BWCUI_HOME=$tmp/live BWCUI_PASSWORD=$BWCUI_TEST_PASSWORD
   # the owner sees nothing changed but the rename
   [[ $($cui dump | jq -r --arg id $ro '.[] | select(.id==$id) | .revisionDate') == $owner_rev ]] \
     && ok "R3-08: the read-only item is untouched" || bad "R3-08: the read-only item changed"
-  after=$($cui dump-cached | jq -c --arg id $hp '.[] | select(.id==$id) | [.name, .login.password, .login.totp, (.fields[] | .value), (.passwordHistory | length)]')
-  [[ $after == '["cli.sh hide renamed","hide-pw2","JBSWY3DPEHPK3PXP","hide-field","plain-field",1]' ]] \
+  after=$($cui dump-cached | jq -c --arg id $hp '.[] | select(.id==$id) | [.name, .notes, .login.password, .login.totp, (.fields[] | .value), (.passwordHistory | length)]')
+  [[ $after == '["cli.sh hide renamed","member note","hide-pw2","JBSWY3DPEHPK3PXP","hide-field","plain-2",1]' ]] \
     && ok "R3-08: the hidden values survive the member's edit" || bad "R3-08: hidden values changed" "$after"
 else
   print -- "(R3-08 member checks skipped: no BWCUI_TEST_MEMBER_PASSWORD)"

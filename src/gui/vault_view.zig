@@ -335,7 +335,7 @@ fn shortcuts(app: *App, ui: x.Ui, v: *Vault) void {
         if (c.cui_shortcut(ui, P, c.CUI_KEY_U) and !c.cui_wants_keyboard(ui)) copyField(app, v, cph, .username);
         if (c.cui_shortcut(ui, P, c.CUI_KEY_P) and !c.cui_wants_keyboard(ui)) requestSecret(app, cph, .{ .copy = .password });
         if (c.cui_shortcut(ui, P, c.CUI_KEY_T) and !c.cui_wants_keyboard(ui)) requestSecret(app, cph, .copy_totp);
-        if (c.cui_shortcut(ui, P, c.CUI_KEY_E) and cph.edit and !cph.deleted) requestSecret(app, cph, .edit);
+        if (c.cui_shortcut(ui, P, c.CUI_KEY_E) and !cph.deleted) requestSecret(app, cph, .edit);
     }
 }
 
@@ -559,7 +559,16 @@ fn decrypt(app: *App, v: *Vault, cph: *const Cipher, enc: []const u8) ?[]u8 {
     return v.decryptValue(app.fa(), cph, enc) catch null;
 }
 
+/// What an organization's "hide passwords" keeps from this member: every
+/// secret value (password, TOTP key, card number and code, SSH private key),
+/// hidden custom fields and the password history. The view, the copy
+/// buttons and the shortcuts all ask here.
+fn hiddenFromMe(cph: *const Cipher, k: FieldKind) bool {
+    return !cph.view_password and k.info().secret;
+}
+
 fn copyField(app: *App, v: *Vault, cph: *const Cipher, k: FieldKind) void {
+    if (hiddenFromMe(cph, k)) return;
     const enc = cph.field(k) orelse return;
     const val = decrypt(app, v, cph, enc) orelse return;
     if (val.len == 0) return;
@@ -574,12 +583,14 @@ fn copyHistory(app: *App, v: *Vault, cph: *const Cipher, i: u32) void {
 
 fn copyCustom(app: *App, v: *Vault, cph: *const Cipher, i: u32) void {
     if (i >= cph.custom.len) return;
+    if (!cph.view_password and cph.custom[i].type == .hidden) return;
     const enc = cph.custom[i].value orelse return;
     const val = decrypt(app, v, cph, enc) orelse return;
     app.copySecret(val, "Value");
 }
 
 fn copyTotp(app: *App, v: *Vault, cph: *const Cipher) void {
+    if (hiddenFromMe(cph, .totp)) return;
     var buf: [16]u8 = undefined;
     defer secure.zero(&buf);
     const code = totpCode(app, v, cph, &buf, null, null) orelse return;
@@ -623,14 +634,17 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
         c.cui_icon(ui, c.CUI_ICON_LOCK, 14, x.muted);
         x.tooltip(ui, "Master password re-prompt");
     }
-    const busy = app.busy();
+    // a change queues behind a background sync: only one already waiting
+    // greys these out
+    const busy = !app.canSubmit();
     if (cph.deleted) {
         if (cph.can_restore and x.button(ui, "Restore", x.o(c.cui_button_opts, .{ .icon = c.CUI_ICON_UNDO_2, .size = c.CUI_SIZE_SM, .disabled = busy }))) {
             var j = Job.init(.restore);
             j.id = j.dupe(cph.id);
             _ = app.submit(j);
         }
-    } else if (cph.edit) {
+    } else {
+        // read-only items too: their folder and Favorite are the member's
         if (x.hit(ui, "detail.edit", x.button(ui, "Edit", x.o(c.cui_button_opts, .{ .icon = c.CUI_ICON_PENCIL, .size = c.CUI_SIZE_SM, .disabled = busy, .shortcut = "⌘E" })))) requestSecret(app, cph, .edit);
     }
     if (cph.can_delete) {
@@ -660,7 +674,12 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
             if (!first) c.cui_separator(ui);
             first = false;
             if (k == .totp) {
-                totpRow(app, ui, v, cph);
+                // the code is the secret's product: hidden with it
+                if (hiddenFromMe(cph, .totp)) {
+                    rowBegin(ui);
+                    labelValue(app, ui, "Verification code (TOTP)", "Hidden by your organization", false);
+                    x.end(ui);
+                } else totpRow(app, ui, v, cph);
                 continue;
             }
             fieldRow(app, ui, v, cph, k, enc);

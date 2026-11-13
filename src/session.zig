@@ -446,7 +446,14 @@ pub const Session = struct {
         return id;
     }
 
-    pub fn updateCipher(self: *Session, id: []const u8, d: *const edit.Draft) !void {
+    pub const Updated = enum { updated, unchanged };
+
+    /// Save a draft over the item as the server has it now. Only what
+    /// differs is sent; nothing at all when nothing differs (.unchanged). An
+    /// item of a read-only collection takes only the member's folder and
+    /// favorite, through the server's partial update; anything else is
+    /// error.ReadOnly.
+    pub fn updateCipher(self: *Session, id: []const u8, d_in: *const edit.Draft) !Updated {
         const gpa = self.gpa;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -458,11 +465,31 @@ pub const Session = struct {
         const current = try std.json.parseFromSliceLeaky(std.json.Value, a, cur.body, .{});
         var key = try self.keyForRaw(current);
         defer key.wipe();
-        const body = try edit.updateBody(a, gpa, &key, current, d, unixMs(), try self.userId());
+        var d = d_in.*;
+        if (d.expected_revision) |want| {
+            if (!edit.sameRevision(want, jsonx.str(current, "revisionDate") orelse "")) return error.Conflict;
+        }
+        try edit.dropUnchanged(gpa, &key, current, &d);
+        if (d.changesNothing()) return .unchanged;
+        if (!(jsonx.boolean(current, "edit") orelse true)) {
+            if (!d.onlyFolderFavorite()) return error.ReadOnly;
+            const folder: ?[]const u8 = if (d.folder_set) d.folder_id else jsonx.strNonEmpty(current, "folderId");
+            const body = try std.json.Stringify.valueAlloc(a, .{
+                .folderId = folder,
+                .favorite = d.favorite orelse (jsonx.boolean(current, "favorite") orelse false),
+            }, .{});
+            var res = try self.call(.PUT, try std.fmt.allocPrint(a, "/ciphers/{s}/partial", .{id}), body);
+            defer res.deinit(gpa);
+            if (!res.ok()) return if (itemGone(gpa, &res)) error.ItemGone else self.httpError(&res);
+            try self.sync();
+            return .updated;
+        }
+        const body = try edit.updateBody(a, gpa, &key, current, &d, unixMs(), try self.userId());
         var res = try self.call(.PUT, path, body);
         defer res.deinit(gpa);
         if (!res.ok()) return if (itemGone(gpa, &res)) error.ItemGone else self.httpError(&res);
         try self.sync();
+        return .updated;
     }
 
     /// The server no longer has the item (Bitwarden: 404; Vaultwarden: 400
@@ -500,7 +527,8 @@ pub const Session = struct {
         try self.sync();
     }
 
-    pub fn createFolder(self: *Session, name_in: []const u8) !void {
+    /// The new folder's id (owned by the caller).
+    pub fn createFolder(self: *Session, name_in: []const u8) ![]u8 {
         const name = try folderName(name_in);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
@@ -510,7 +538,11 @@ pub const Session = struct {
         var res = try self.call(.POST, "/folders", body);
         defer res.deinit(self.gpa);
         if (!res.ok()) return self.httpError(&res);
+        const created = std.json.parseFromSliceLeaky(std.json.Value, a, res.body, .{}) catch return error.BadResponse;
+        const id = try self.gpa.dupe(u8, jsonx.strNonEmpty(created, "id") orelse jsonx.strNonEmpty(created, "Id") orelse return error.BadResponse);
+        errdefer self.gpa.free(id);
         try self.sync();
+        return id;
     }
 
     pub fn renameFolder(self: *Session, id: []const u8, name_in: []const u8) !void {
@@ -606,6 +638,7 @@ fn describe(buf: []u8, e: anyerror) []const u8 {
         error.Locked => "The vault is locked.",
         error.BadAccountFile => "The saved account (account.json) is damaged or unreadable; log in again.",
         error.TypeChange => "An item's type cannot be changed.",
+        error.ReadOnly => "You have read-only access to this item in its organization: only its folder and favorite can change.",
         error.Conflict => "The item was changed elsewhere after this edit was started; reload it and edit again.",
         error.BadCipher => "The server's copy of the item cannot be read.",
         error.BadDraft => p(buf, "Invalid item: {s}.", .{edit.bad_draft_reason}),

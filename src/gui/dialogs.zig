@@ -178,7 +178,8 @@ pub fn settings(app: *App, ui: x.Ui) void {
         var on = app.touchid_enrolled;
         const flipped = x.switch_(ui, "Unlock with Touch ID", &on, "The vault key is kept for this Mac's Secure Enclave, which gives it back only after Touch ID with the fingerprints enrolled now.");
         x.mark(ui, "settings.touchid");
-        if (flipped and !app.busy()) _ = app.submit(Job.init(if (on) .touchid_enroll else .touchid_forget));
+        if (flipped and !app.submit(Job.init(if (on) .touchid_enroll else .touchid_forget)))
+            x.toast(ui, "Touch ID unlock is unchanged", "Another change is still being saved. Try again in a moment.", c.CUI_TONE_WARNING);
     }
     var ci = indexIn(&clip_values, s.clipboard_seconds);
     if (x.select(ui, "clip", &clip_labels, &ci, x.o(c.cui_select_opts, .{ .label = "Clear copied values from the clipboard after", .width = x.fill }))) {
@@ -426,8 +427,7 @@ pub const Confirm = struct {
     }
 };
 
-pub fn confirm(app: *App, ui: x.Ui, v: *Vault) void {
-    _ = v;
+pub fn confirm(app: *App, ui: x.Ui) void {
     const k = &app.confirm;
     if (!k.open) return;
     if (!x.dialog(ui, &k.title, &k.open, x.o(c.cui_dialog_opts, .{ .width = 400, .description = &k.body }))) return;
@@ -440,7 +440,7 @@ pub fn confirm(app: *App, ui: x.Ui, v: *Vault) void {
         .logout => "Log out",
         .folder_delete => "Delete folder",
     };
-    if (x.hit(ui, "confirm.ok", x.button(ui, label, x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_DANGER, .disabled = app.busy() })))) {
+    if (x.hit(ui, "confirm.ok", x.button(ui, label, x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_DANGER, .disabled = !app.canSubmit() })))) {
         k.open = false;
         switch (k.what) {
             .logout => app.logout(null),

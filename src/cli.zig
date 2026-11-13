@@ -71,6 +71,48 @@ fn readStdin(io: std.Io, gpa: std.mem.Allocator) []u8 {
     };
 }
 
+/// An item whose passwords the organization hides from this member: the
+/// values `dump` gave as null (secret values, hidden custom fields) stay as
+/// they are; JSON that sets or removes one of them is refused.
+fn keepHidden(a: std.mem.Allocator, v: *vault.Vault, c: *const vault.Cipher, d: *edit.Draft, id: []const u8) void {
+    for (vault.FieldKind.forType(c.kind)) |fk| if (fk.info().secret and d.has(fk)) {
+        if (!d.givenNull(fk))
+            fail("edit: the passwords of item {s} are hidden from you; the JSON may not set {s}.{s} (null keeps it)", .{ id, fk.info().obj, fk.info().key });
+        d.values[@intFromEnum(fk)] = null;
+    };
+    const fields = d.custom orelse return;
+    // the i-th hidden field of the JSON is the item's i-th, by name, with
+    // the null `dump` gave; its value is the item's own
+    const out = a.dupe(edit.CustomDraft, fields) catch fail("out of memory", .{});
+    var hi: usize = 0;
+    for (out) |*f| {
+        if (f.type != .hidden) continue;
+        const why = "edit: the passwords of item {s} are hidden from you; the JSON may not add, change or remove its hidden fields (keep them as dump gives them)";
+        if (!f.value_null) fail(why, .{id});
+        var seen: usize = 0;
+        var match: ?*const vault.CustomField = null;
+        for (c.custom) |*cf| if (cf.type == .hidden) {
+            if (seen == hi) {
+                match = cf;
+                break;
+            }
+            seen += 1;
+        };
+        const cf = match orelse fail(why, .{id});
+        const name = if (cf.name) |n| (v.decryptValue(a, c, n) catch fail(why, .{id})) else "";
+        if (!std.mem.eql(u8, name, f.name)) fail(why, .{id});
+        f.value = if (cf.value) |val| (v.decryptValue(a, c, val) catch fail(why, .{id})) else "";
+        f.value_null = false;
+        hi += 1;
+    }
+    var have: usize = 0;
+    for (c.custom) |cf| {
+        if (cf.type == .hidden) have += 1;
+    }
+    if (hi != have) fail("edit: the passwords of item {s} are hidden from you; the JSON may not add, change or remove its hidden fields (keep them as dump gives them)", .{id});
+    d.custom = out;
+}
+
 pub fn main(init: std.process.Init) !void {
     secure.hardenProcess();
     const gpa = secure.allocator;
@@ -281,25 +323,19 @@ pub fn main(init: std.process.Init) !void {
         var d = try edit.draftFromJson(da.allocator(), draft_json.?);
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
         if (c.deleted) fail("edit: item {s} is in the trash; restore it first", .{args[2]});
-        if (!c.edit) fail("edit: you have read-only access to item {s} in its organization", .{args[2]});
         if (!d.kind_given) {
             // no "type": read the values as the item's own type
             var obj = draft_json.?.object;
             try obj.put(da.allocator(), "type", .{ .integer = @intFromEnum(c.kind) });
             d = edit.draftFromJson(da.allocator(), .{ .object = obj }) catch |e| failed("the item JSON on stdin", e);
         }
-        if (d.changesNothing()) {
-            std.debug.print("bwcui: edit: the JSON changes nothing; the item is left as it is\n", .{});
-            return;
-        }
-        if (!c.view_password) {
-            // dump gives null for these: fed back, they would clear what the member cannot see
-            for (vault.FieldKind.forType(c.kind)) |fk| if (fk.info().secret and d.has(fk))
-                fail("edit: the passwords of item {s} are hidden from you; the JSON may not set {s}.{s}", .{ args[2], fk.info().obj, fk.info().key });
-            if (d.custom != null) fail("edit: the passwords of item {s} are hidden from you; the JSON may not set fields", .{args[2]});
-        }
+        if (!c.view_password) keepHidden(da.allocator(), v, c, &d, args[2]);
         if (force) d.expected_revision = null;
-        s.updateCipher(args[2], &d) catch |e| failed("edit failed", e);
+        const done = s.updateCipher(args[2], &d) catch |e| switch (e) {
+            error.ReadOnly => fail("edit: you have read-only access to item {s} in its organization; only its folder and favorite can change", .{args[2]}),
+            else => failed("edit failed", e),
+        };
+        if (done == .unchanged) std.debug.print("bwcui: edit: the JSON changes nothing; the item is left as it is\n", .{});
     } else if (std.mem.eql(u8, cmd, "delete")) {
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
         if (c.deleted and !permanent) fail("delete: item {s} is already in the trash (--permanent deletes it for good)", .{args[2]});
@@ -311,7 +347,9 @@ pub fn main(init: std.process.Init) !void {
         if (!c.can_restore) fail("restore: you have read-only access to item {s} in its organization", .{args[2]});
         s.restoreCipher(args[2]) catch |e| failed("restore failed", e);
     } else if (std.mem.eql(u8, cmd, "folder-create")) {
-        s.createFolder(args[2]) catch |e| failed("folder-create failed", e);
+        const fid = s.createFolder(args[2]) catch |e| failed("folder-create failed", e);
+        defer gpa.free(fid);
+        try out.print("{s}\n", .{fid});
     }
 }
 

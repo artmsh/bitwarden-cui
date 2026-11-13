@@ -68,7 +68,7 @@ pub const Job = struct {
         return self.arena.allocator().dupe(u8, s) catch "";
     }
 
-    fn deinit(self: *Job) void {
+    pub fn deinit(self: *Job) void {
         self.arena.deinit(); // the wiping allocator clears every buffer
     }
 };
@@ -105,6 +105,9 @@ pub const Result = struct {
         self.message_buf[m.len] = 0;
     }
 };
+
+/// Test harness only: a sync waits while this is set.
+pub var hold_sync: std.atomic.Value(bool) = .init(false);
 
 pub const Worker = struct {
     io: std.Io,
@@ -315,6 +318,8 @@ pub const Worker = struct {
                 r.ok = true;
             },
             .sync => {
+                // the test harness holds a sync in flight to act while it runs
+                while (hold_sync.load(.acquire)) self.io.sleep(.fromMilliseconds(5), .awake) catch {};
                 s.sync() catch |e| return fail(r, e);
                 r.ok = true;
             },
@@ -327,7 +332,7 @@ pub const Worker = struct {
                 r.ok = true;
             },
             .update => {
-                s.updateCipher(j.id, &j.draft) catch |e| return fail(r, e);
+                _ = s.updateCipher(j.id, &j.draft) catch |e| return fail(r, e);
                 r.ok = true;
             },
             .delete => {
@@ -339,7 +344,7 @@ pub const Worker = struct {
                 r.ok = true;
             },
             .folder_create => {
-                s.createFolder(j.name) catch |e| return fail(r, e);
+                s.gpa.free(s.createFolder(j.name) catch |e| return fail(r, e));
                 r.ok = true;
             },
             .folder_rename => {
@@ -369,7 +374,11 @@ pub const Worker = struct {
         switch (e) {
             error.TouchIdCanceled => r.canceled = true,
             error.TouchIdLockout => r.setMessage("Touch ID is locked after too many tries. Unlock with your master password; Touch ID works again once the Mac has been unlocked with its password.", .{}),
-            error.TouchIdInvalid, error.NotEnrolled => {
+            error.NotEnrolled => {
+                r.touchid_dropped = true;
+                r.setMessage("Touch ID unlock is off: its key is no longer stored on this Mac. Unlock with your master password; you can turn it on again in Settings.", .{});
+            },
+            error.TouchIdInvalid => {
                 r.touchid_dropped = true;
                 r.setMessage("Touch ID unlock was turned off: its key no longer opens this vault (the fingerprints or the account's keys changed). Unlock with your master password, then turn it on again in Settings.", .{});
             },

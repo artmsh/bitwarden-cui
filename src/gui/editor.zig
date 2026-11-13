@@ -137,6 +137,9 @@ pub const Editor = struct {
     hidden: bool = false,
     /// ... and it has hidden custom fields: the fields are kept as they are
     custom_locked: bool = false,
+    /// the organization gives read-only access: only the member's own
+    /// folder and Favorite change (the server's partial update)
+    read_only: bool = false,
 
     fn alloc(gpa: std.mem.Allocator, kind: CipherType) !*Editor {
         const e = try gpa.create(Editor);
@@ -299,12 +302,44 @@ pub fn openNew(app: *App, v: *Vault, kind: CipherType) void {
 }
 
 pub fn openEdit(app: *App, v: *Vault, cph: *const Cipher) void {
-    if (!cph.edit or cph.deleted) return;
+    if (cph.deleted) return;
+    // a text field holds no NUL character (CUI's buffers end at the first):
+    // such a value would be saved back cut short, and an untouched field
+    // with it
+    if (!cph.decrypt_error and hasNul(app, v, cph)) {
+        x.toast(app.ui, "This item cannot be edited here", "One of its values contains a NUL character, which the editor cannot hold; saving would cut it short. Edit it with `bwcui edit`.", c.CUI_TONE_DANGER);
+        return;
+    }
     // a value that does not decrypt would be saved back empty: not here
     if (cph.decrypt_error or !fill(app, v, cph)) {
         app.closeEditor();
         x.toast(app.ui, "This item cannot be edited here", "Some of its values could not be decrypted; saving would lose them.", c.CUI_TONE_DANGER);
     }
+}
+
+/// Any value the editor would load contains a NUL character.
+fn hasNul(app: *App, v: *Vault, cph: *const Cipher) bool {
+    const gpa = app.gpa;
+    const S = struct {
+        fn check(vv_: *Vault, g: std.mem.Allocator, cp: *const Cipher, enc: ?[]const u8) bool {
+            const e = enc orelse return false;
+            const s = vv_.decryptValue(g, cp, e) catch return false;
+            defer secure.free(g, s);
+            return std.mem.indexOfScalar(u8, s, 0) != null;
+        }
+    };
+    if (std.mem.indexOfScalar(u8, cph.plain_name, 0) != null) return true;
+    if (S.check(v, gpa, cph, cph.notes)) return true;
+    for (cph.fields) |f| {
+        if (!cph.view_password and f.kind.info().secret) continue;
+        if (S.check(v, gpa, cph, f.value)) return true;
+    }
+    for (cph.uris) |u| if (std.mem.indexOfScalar(u8, u.plain, 0) != null) return true;
+    for (cph.custom) |f| {
+        if (S.check(v, gpa, cph, f.name)) return true;
+        if (!(!cph.view_password and f.type == .hidden) and S.check(v, gpa, cph, f.value)) return true;
+    }
+    return false;
 }
 
 fn fill(app: *App, v: *Vault, cph: *const Cipher) bool {
@@ -329,6 +364,7 @@ fn fill(app: *App, v: *Vault, cph: *const Cipher) bool {
         e.notes = Text.init(gpa, 10001, s) catch return false;
     }
     e.hidden = !cph.view_password;
+    e.read_only = !cph.edit;
     for (cph.custom) |f| e.custom_locked = e.custom_locked or (e.hidden and f.type == .hidden);
     for (cph.fields) |f| {
         if (e.hidden and f.kind.info().secret) continue;
@@ -399,6 +435,8 @@ pub fn dialog(app: *App, ui: x.Ui, v: *Vault, e: *Editor) void {
     // the alert under the form takes room the footer needs on a short window
     const alert_h: f32 = if (e.err[0] != 0) 100 else 0;
     c.cui_scroll_begin(ui, &x.o(c.cui_scroll_opts, .{ .id = "editor", .height = x.px(@max(160, c.cui_viewport_size(ui).y - 230 - alert_h)), .gap = 12, .pad = 2 }));
+    if (e.read_only) x.alert(ui, "Read-only", "Your organization lets you view this item. You can change its folder and Favorite, which are yours.", c.CUI_TONE_INFO);
+    c.cui_push_disabled(ui, e.read_only);
     _ = x.input(ui, "name", e.name.buf, x.o(c.cui_input_opts, .{ .label = "Name", .autofocus = e.isNew() }));
     x.mark(ui, "editor.name");
 
@@ -409,6 +447,7 @@ pub fn dialog(app: *App, ui: x.Ui, v: *Vault, e: *Editor) void {
         .ssh_key => sshFields(app, ui, v, e),
         else => {},
     }
+    c.cui_pop_disabled(ui);
 
     // organize
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .gap = 10 }));
@@ -418,12 +457,14 @@ pub fn dialog(app: *App, ui: x.Ui, v: *Vault, e: *Editor) void {
     if (e.isNew() and e.owner > 0) collectionChecks(app, ui, v, e);
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .gap = 18 }));
     _ = x.hit(ui, "editor.favorite", x.switch_(ui, "Favorite", &e.favorite, null));
+    c.cui_push_disabled(ui, e.read_only);
     _ = x.switch_(ui, "Master password re-prompt", &e.reprompt, null);
     x.end(ui);
 
     _ = x.textarea(ui, "notes", e.notes.buf, x.o(c.cui_input_opts, .{ .label = "Notes", .height = 90 }));
     x.mark(ui, "editor.notes");
     customFields(app, ui, e);
+    c.cui_pop_disabled(ui);
     c.cui_scroll_end(ui);
 
     if (e.err[0] != 0) x.alert(ui, if (e.discard_armed) "Unsaved changes" else "Could not save", &e.err, if (e.discard_armed) c.CUI_TONE_WARNING else c.CUI_TONE_DANGER);
@@ -643,7 +684,7 @@ fn customFields(app: *App, ui: x.Ui, e: *Editor) void {
 
 fn save(app: *App, v: *Vault, e: *Editor) void {
     const name = std.mem.trim(u8, e.name.get(), " \t\r\n");
-    if (name.len == 0) return e.setError("The name is required.");
+    if (name.len == 0 and !e.read_only) return e.setError("The name is required.");
     if (e.isNew() and e.owner > 0) {
         var any = false;
         for (e.collections) |b| any = any or b;
@@ -654,6 +695,17 @@ fn save(app: *App, v: *Vault, e: *Editor) void {
     e.conflict = false;
     var j = Job.init(if (e.isNew()) .create else .update);
     const a = j.arena.allocator();
+    if (e.read_only) {
+        // the member's own part only: the server takes nothing else
+        var d: edit.Draft = .{ .kind = e.kind, .kind_given = false };
+        d.folder_set = true;
+        d.folder_id = if (e.folder_len > 0) j.dupe(e.folder[0..e.folder_len]) else null;
+        d.favorite = e.favorite;
+        j.draft = d;
+        j.id = j.dupe(e.id[0..e.id_len]);
+        if (!app.submit(j)) e.setError("Another change is still being saved. Try again in a moment.");
+        return;
+    }
     // every value the form shows is set (an update keeps nothing else of the
     // form's); the SSH key pair is not editable here and stays as it is
     var d: edit.Draft = .{ .kind = e.kind, .name = j.dupe(name) };
