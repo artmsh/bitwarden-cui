@@ -194,6 +194,9 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, mode, "rw")) H = 1500;
     if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3") or std.mem.eql(u8, mode, "r4")) H = 900;
     x.probe = &probe;
+    // the Secure Enclave key answers without a finger here (no one is at
+    // the sensor); everything else is the real path
+    @import("gui/app.zig").touchid_biometry = false;
     app = try App.create(secure.allocator, io, env.get("BWCUI_HOME"), env.get("HOME") orelse "/tmp");
     defer app.destroy();
     var pw = readPassword();
@@ -289,6 +292,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, mode, "r3")) return round3(&pw);
     if (std.mem.eql(u8, mode, "r4")) return round4(&pw);
     if (std.mem.eql(u8, mode, "sidebar")) return sidebarChecks(&pw);
+    if (std.mem.eql(u8, mode, "touchid")) return touchIdChecks(&pw);
     if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
     if (std.mem.eql(u8, mode, "login-error")) return loginError(&pw, env.get("HARNESS_SERVER") orelse fail("HARNESS_SERVER"));
 
@@ -1734,4 +1738,169 @@ fn sidebarChecks(pw: *const Masked) void {
     }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
     const path = std.fmt.allocPrint(a, "{s}/sidebar.json", .{out_dir}) catch return;
     std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write sidebar.json");
+}
+
+// ---- Touch ID: the real Secure Enclave, a wrapper that can stand in for
+// the user canceling or a locked-out sensor
+var inject: core.touchid.AgreeError!void = {};
+var real_enclave: core.touchid.Enclave = undefined;
+fn injectingAgree(blob: []const u8, peer: *const [65]u8, reason: [*:0]const u8, out: *[32]u8) core.touchid.AgreeError!void {
+    try inject;
+    return real_enclave.agree(blob, peer, reason, out);
+}
+
+fn enrolledOnDisk() bool {
+    return core.touchid.enrolled(&app.session);
+}
+
+fn touchIdUnlock() bool {
+    if (!onScreen("lock.touchid")) return false;
+    click("lock.touchid");
+    _ = waitIdle(60);
+    frames(5);
+    return app.screen == .vault;
+}
+
+fn lockErr(a: std.mem.Allocator) []const u8 {
+    return a.dupe(u8, if (app.lock.err.get()) |e| std.mem.span(e) else "") catch "";
+}
+
+/// Touch ID unlock (tests/gui-touchid.sh). Writes <out-dir>/touchid.json.
+fn touchIdChecks(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    real_enclave = app.worker.enclave orelse return fail("no Secure Enclave");
+    app.worker.enclave = .{ .enroll = real_enclave.enroll, .agree = injectingAgree };
+    const button_before = onScreen("lock.touchid");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+
+    // turn it on in Settings
+    app.settings_ui.open = true;
+    frames(5);
+    const toggle_shown = onScreen("settings.touchid");
+    if (toggle_shown) click("settings.touchid");
+    _ = waitIdle(30);
+    frames(5);
+    const on_after_toggle = enrolledOnDisk() and app.touchid_enrolled;
+    app.settings_ui.open = false;
+    frames(3);
+
+    // lock, then Touch ID: the vault, then a sync
+    var key_bytes: [64]u8 = undefined;
+    app.session.user_key.?.toBytes(&key_bytes);
+    const key_masked = Masked.fromCopy(&key_bytes);
+    core.secure.zero(&key_bytes);
+    app.lockNow();
+    _ = waitIdle(30);
+    frames(5);
+    const button_shown = onScreen("lock.touchid");
+    const syncs0 = app.syncs;
+    const unlocked = touchIdUnlock();
+    _ = waitIdle(60);
+    frames(5);
+    const synced = app.syncs > syncs0;
+    var items: usize = 0;
+    if (app.session.vault) |*v| items = v.ciphers.len;
+
+    // a re-prompted item still asks for the master password
+    var reprompt_asked = false;
+    if (app.session.vault) |*v| for (v.ciphers) |*cph| if (cph.reprompt and !cph.deleted) {
+        app.vault.select(cph.id);
+        frames(5);
+        vv.requestSecret(app, cph, .edit);
+        frames(5);
+        reprompt_asked = app.reprompt.open and app.editor == null;
+        app.reprompt.open = false;
+        frames(3);
+        break;
+    };
+
+    // after lock, the user key is gone from memory
+    app.lockNow();
+    _ = waitIdle(30);
+    frames(10);
+    secure.scrubStack(256 * 1024);
+    const key_hits = key_masked.scan("user key");
+
+    // canceled: still locked, no error, still enrolled
+    inject = error.TouchIdCanceled;
+    const cancel_unlocked = touchIdUnlock();
+    const cancel_err = lockErr(a);
+    const cancel_kept = enrolledOnDisk();
+    // locked out: a message, still enrolled
+    inject = error.TouchIdLockout;
+    _ = touchIdUnlock();
+    const lockout_err = lockErr(a);
+    const lockout_kept = enrolledOnDisk();
+    inject = {};
+
+    // a damaged file: refused, deleted, the button gone; the password works
+    var dmg_err: []const u8 = "";
+    var dmg_deleted = false;
+    var dmg_button = true;
+    var dmg_pw_unlock = false;
+    if (app.session.store.read(a, core.touchid.file) catch null) |data| {
+        const i = std.mem.indexOf(u8, data, "\"wrapped\":\"2.") orelse 0;
+        if (i > 0) data[i + 16] = if (data[i + 16] == 'A') 'B' else 'A';
+        app.session.store.write(core.touchid.file, data) catch {};
+        _ = touchIdUnlock();
+        dmg_err = lockErr(a);
+        dmg_deleted = !enrolledOnDisk();
+        dmg_button = onScreen("lock.touchid");
+        dmg_pw_unlock = unlock(pw) and waitIdle(60);
+    }
+
+    // on again, then off in Settings: the file goes
+    app.settings_ui.open = true;
+    frames(5);
+    if (onScreen("settings.touchid")) click("settings.touchid");
+    _ = waitIdle(30);
+    frames(5);
+    const on_again = enrolledOnDisk();
+    if (onScreen("settings.touchid")) click("settings.touchid");
+    _ = waitIdle(30);
+    frames(5);
+    const off_deleted = !enrolledOnDisk() and !app.touchid_enrolled;
+    // and on once more, then Log out: gone with the account
+    if (onScreen("settings.touchid")) click("settings.touchid");
+    _ = waitIdle(30);
+    frames(5);
+    const on_third = enrolledOnDisk();
+    app.settings_ui.open = false;
+    app.logout(null);
+    _ = waitIdle(30);
+    frames(5);
+    const logout_deleted = !enrolledOnDisk();
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .available = true,
+        .button_before_enroll = button_before,
+        .toggle_shown = toggle_shown,
+        .on_after_toggle = on_after_toggle,
+        .button_shown = button_shown,
+        .unlocked = unlocked,
+        .synced = synced,
+        .items = items,
+        .reprompt_asked = reprompt_asked,
+        .key_hits_after_lock = key_hits,
+        .cancel_unlocked = cancel_unlocked,
+        .cancel_err = cancel_err,
+        .cancel_kept = cancel_kept,
+        .lockout_err = lockout_err,
+        .lockout_kept = lockout_kept,
+        .damaged_err = dmg_err,
+        .damaged_deleted = dmg_deleted,
+        .damaged_button = dmg_button,
+        .damaged_password_unlock = dmg_pw_unlock,
+        .on_again = on_again,
+        .off_deleted = off_deleted,
+        .on_third = on_third,
+        .logout_deleted = logout_deleted,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/touchid.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write touchid.json");
 }

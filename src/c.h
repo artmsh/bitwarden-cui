@@ -4,3 +4,4 @@
 #include <cui/cui_render.h>
 #include "macos.h"
 #include "memscan.h"
+#include "touchid.h"

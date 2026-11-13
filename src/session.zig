@@ -142,6 +142,7 @@ pub const Session = struct {
         self.lock();
         self.store.delete("account.json");
         self.store.delete("vault.json");
+        self.store.delete("touchid.json");
         self.account = null;
         if (self.env) |*e| e.deinit(self.gpa);
         self.env = null;
@@ -310,6 +311,21 @@ pub const Session = struct {
         };
         errdefer user_key.wipe();
         const rt = crypto.decryptStr(gpa, &user_key, acct.refresh_token_enc) catch return error.WrongPassword;
+        try self.openWith(user_key, rt);
+    }
+
+    /// Unlock with the user key from Touch ID (touchid.unlockKey checked it
+    /// against the account). Same state as `unlock`.
+    pub fn unlockWithKey(self: *Session, user_key: crypto.SymmetricKey) !void {
+        const acct = self.account orelse return error.NoAccount;
+        var k = user_key;
+        errdefer k.wipe();
+        const rt = try crypto.decryptStr(self.gpa, &k, acct.refresh_token_enc);
+        try self.openWith(k, rt);
+    }
+
+    fn openWith(self: *Session, user_key: crypto.SymmetricKey, rt: []u8) !void {
+        const gpa = self.gpa;
         self.lock();
         self.user_key = user_key;
         self.refresh_token = rt;

@@ -22,7 +22,7 @@ The comparison is with Bitwarden's desktop app, version 2026.10.4, from `/Applic
 | Send | yes | no |
 | Import, export | yes | no |
 | Log in with SSO | yes | no |
-| Unlock with Touch ID | yes | no |
+| Unlock with Touch ID | yes | yes |
 | Browser integration, SSH agent | yes | no |
 | Platforms | macOS, Windows, Linux | macOS 13 or later |
 

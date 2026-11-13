@@ -28,6 +28,28 @@ pub const Screen = enum { login, two_factor, locked, vault };
 
 pub const frame_mem_size = 512 * 1024;
 
+/// The Secure Enclave key asks for Touch ID. Only the test harness turns
+/// this off (no finger at the sensor); the key is otherwise the same.
+pub var touchid_biometry: bool = true;
+
+fn seEnroll(blob: []u8, pub_key: *[65]u8) error{EnclaveFailed}!usize {
+    var n: usize = 0;
+    if (c.bwt_enroll(@intFromBool(touchid_biometry), blob.ptr, blob.len, &n, pub_key) != 0) return error.EnclaveFailed;
+    return n;
+}
+
+fn seAgree(blob: []const u8, peer: *const [65]u8, reason: [*:0]const u8, out: *[32]u8) core.touchid.AgreeError!void {
+    return switch (c.bwt_agree(blob.ptr, blob.len, peer, reason, out)) {
+        c.BWT_OK => {},
+        c.BWT_CANCELED => error.TouchIdCanceled,
+        c.BWT_LOCKOUT => error.TouchIdLockout,
+        c.BWT_INVALID => error.TouchIdInvalid,
+        else => error.TouchIdFailed,
+    };
+}
+
+const enclave: core.touchid.Enclave = .{ .enroll = seEnroll, .agree = seAgree };
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -73,6 +95,11 @@ pub const App = struct {
     sync_quiet: bool = false,
     sync_error: [200]u8 = @splat(0),
     syncs: u32 = 0,
+    /// Touch ID: this Mac can do it, it is turned on for the account, and
+    /// the lock screen asked for it by itself once (at launch)
+    touchid_available: bool = false,
+    touchid_enrolled: bool = false,
+    touchid_auto_done: bool = false,
     /// auto-lock: boot-clock time of the last activity in the window, and
     /// CUI's input counter as last seen
     last_active_ms: i64 = 0,
@@ -106,6 +133,11 @@ pub const App = struct {
         self.session.guard = &self.guard;
         self.settings = core.store.Settings.load(&self.store);
         self.worker = .{ .io = io, .session = &self.session, .wake = c.bwp_wake };
+        if (c.bwt_available(@intFromBool(touchid_biometry)) == 1) {
+            self.worker.enclave = enclave;
+            self.touchid_available = true;
+        }
+        self.touchid_enrolled = self.touchid_available and core.touchid.enrolled(&self.session);
 
         if (self.session.account) |a| {
             core.store.copyZ(&self.email, a.email);
@@ -341,8 +373,14 @@ pub const App = struct {
             .send_email => {
                 if (r.ok) x.toast(self.ui, "Verification code sent", self.tf.emailHint(), c.CUI_TONE_SUCCESS) else self.tf.setError(r.message());
             },
-            .unlock => {
-                if (r.ok) {
+            .unlock, .touchid_unlock => {
+                if (r.touchid_dropped) self.touchid_enrolled = false;
+                // Touch ID did not open it: typing goes to the password
+                // field again (the button had the focus)
+                if (r.kind == .touchid_unlock and !r.ok) self.lock.epoch +%= 1;
+                if (r.canceled) {
+                    // the user chose the password: nothing to say
+                } else if (r.ok) {
                     if (self.lock.discarded_draft) x.toast(self.ui, "Unsaved changes were discarded", "The vault locked while an item had unsaved changes.", c.CUI_TONE_WARNING);
                     self.lock.discarded_draft = false;
                     self.lock.clear();
@@ -415,6 +453,16 @@ pub const App = struct {
                 if (r.ok) x.toast(self.ui, "Folders updated", null, c.CUI_TONE_SUCCESS) else x.toast(self.ui, "The folder change failed", self.z(r.message()), c.CUI_TONE_DANGER);
             },
             .logout => {},
+            .touchid_enroll => {
+                self.touchid_enrolled = r.ok;
+                if (r.ok) {
+                    x.toast(self.ui, "Touch ID unlock is on", null, c.CUI_TONE_SUCCESS);
+                } else if (!r.canceled) x.toast(self.ui, "Touch ID unlock is off", self.z(r.message()), c.CUI_TONE_DANGER);
+            },
+            .touchid_forget => {
+                self.touchid_enrolled = false;
+                x.toast(self.ui, "Touch ID unlock is off", null, c.CUI_TONE_SUCCESS);
+            },
         }
     }
 
@@ -435,6 +483,7 @@ pub const App = struct {
         self.last_sync_ms = core.session.unixMs();
         self.sync_started_ms = self.nowMs();
         self.sync_error[0] = 0;
+        self.touchid_enrolled = self.touchid_available and core.touchid.enrolled(&self.session);
     }
 
     // ---------------- lock / logout ----------------
@@ -458,6 +507,7 @@ pub const App = struct {
     pub fn logout(self: *App, message: ?[]const u8) void {
         self.wipeUiSecrets();
         self.sync_error[0] = 0;
+        self.touchid_enrolled = false; // the worker deletes it with the account
         self.tf.end(self);
         self.worker.requestLogout();
         self.screen = .login;

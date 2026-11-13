@@ -48,6 +48,14 @@ pub fn build(b: *std.Build) void {
     const sdk_frameworks = b.pathJoin(&.{ sdk, "System/Library/Frameworks" });
     const sdk_lib = b.pathJoin(&.{ sdk, "usr/lib" });
 
+    // ---- Touch ID: the Secure Enclave half is Swift (CryptoKit), one object
+    // with C entry points (src/platform/touchid.swift) ----
+    const swiftc = b.addSystemCommand(&.{ "swiftc", "-parse-as-library", "-emit-object", "-O", "-target", "arm64-apple-macos13.0", "-module-name", "bwtouch", "-sdk", sdk });
+    swiftc.addFileArg(b.path("src/platform/touchid.swift"));
+    swiftc.addArg("-o");
+    const touchid_obj = swiftc.addOutputFileArg("touchid.o");
+    const swift_lib = b.pathJoin(&.{ sdk, "usr/lib/swift" });
+
     // ---- CUI (vendored, patched: see vendor/cui-bitwarden-cui.patch) ----
     const cui_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     const cui_flags = [_][]const u8{
@@ -112,6 +120,7 @@ pub fn build(b: *std.Build) void {
     opts.addOption(bool, "bench_unlock", b.option(bool, "bench-unlock", "Benchmark build: unlock from stdin (BWCUI_BENCH_UNLOCK=1)") orelse false);
     app_mod.addOptions("build_options", opts);
     app_mod.addCSourceFile(.{ .file = b.path("src/platform/macos.m"), .flags = &shim_flags });
+    addTouchId(app_mod, touchid_obj, swift_lib);
     app_mod.addIncludePath(b.path("src/platform"));
     app_mod.addIncludePath(b.path("vendor/cui/include"));
     addSdk(app_mod, b, sdk_include, sdk_frameworks, sdk_lib);
@@ -145,6 +154,7 @@ pub fn build(b: *std.Build) void {
     harness_mod.addImport("core", core_mod);
     harness_mod.addImport("c", c_mod);
     harness_mod.addCSourceFile(.{ .file = b.path("src/platform/macos.m"), .flags = &shim_flags });
+    addTouchId(harness_mod, touchid_obj, swift_lib);
     harness_mod.addCSourceFile(.{ .file = b.path("src/platform/memscan.m"), .flags = &shim_flags });
     harness_mod.addIncludePath(b.path("src/platform"));
     harness_mod.addIncludePath(b.path("vendor/cui/include"));
@@ -221,6 +231,23 @@ fn addTrust(m: *std.Build.Module, b: *std.Build, zigstd: *std.Build.Module, incl
     addSdk(m, b, include, frameworks, lib);
     m.linkFramework("Security", .{});
     m.linkFramework("CoreFoundation", .{});
+}
+
+/// The Swift object and what it needs: the Swift runtime (in the OS since
+/// macOS 12.3, linked through the SDK's .tbd stubs), CryptoKit and
+/// LocalAuthentication.
+fn addTouchId(m: *std.Build.Module, obj: std.Build.LazyPath, swift_lib: []const u8) void {
+    m.addObjectFile(obj);
+    m.addLibraryPath(.{ .cwd_relative = swift_lib });
+    m.linkSystemLibrary("swiftCore", .{});
+    m.linkSystemLibrary("swiftFoundation", .{});
+    // overlays the object autolinks (Zig's linker does not read Swift's
+    // autolink entries); weak, as some are newer than macOS 13
+    for ([_][]const u8{ "swiftObjectiveC", "swiftCoreFoundation", "swiftDispatch", "swiftIOKit", "swiftXPC", "swift_Builtin_float", "swiftos", "swiftDarwin" }) |l|
+        m.linkSystemLibrary(l, .{ .weak = true });
+    m.linkFramework("CryptoKit", .{});
+    m.linkFramework("LocalAuthentication", .{});
+    m.linkFramework("Security", .{});
 }
 
 fn linkFrameworks(m: *std.Build.Module) void {

@@ -1,0 +1,26 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   no Touch ID button before it is turned on
+ok   Settings offers it
+ok   turning it on enrolls
+ok   the lock screen offers it
+ok   it unlocks without the master password
+ok   and syncs
+ok   the vault is open (30 items)
+ok   a re-prompted item still asks for the master password
+ok   after lock, the user key is not in memory
+ok   canceled: still locked
+ok   canceled: no error shown
+ok   canceled: still turned on
+ok   locked out: says so (Touch ID is locked after too many tries. Unlock with your master password; Touch ID works again once the Mac has been unlocked with its password.)
+ok   locked out: still turned on
+ok   a damaged enrollment: says so (Touch ID unlock was turned off: its key no longer opens this vault (the fingerprints or the account's keys changed). Unlock with your master password, then turn it on again in Settings.)
+ok   a damaged enrollment is deleted
+ok   and its button goes
+ok   the master password still unlocks
+ok   turning it on again works
+ok   turning it off deletes the enrollment
+ok   on once more
+ok   Log out deletes the enrollment
+ok   no touchid.json left
+
+23 passed, 0 failed

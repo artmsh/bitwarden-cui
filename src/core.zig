@@ -27,6 +27,8 @@ test {
     _ = session;
     _ = twofactor;
     _ = trust;
+    _ = touchid;
     _ = @import("qa_regressions.zig");
 }
 
+pub const touchid = @import("touchid.zig");

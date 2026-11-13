@@ -1,0 +1,6 @@
+ok   bwcui login (logged in as bwcui-pbkdf2@example.mail: 30 items, 2 folders, 1 organizations)
+ok   decrypt matches bw for all 27 items
+ok   trash matches bw (3)
+ok   totp GitHub (507990)
+ok   totp Steam (CJFMD)
+ok   bwcui-created item reads back in bw (with item key)

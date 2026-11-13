@@ -36,6 +36,12 @@ pub const Kind = enum {
     /// the server ended the session: log in again as the same account,
     /// keeping the vault, then sync
     relogin,
+    /// Touch ID: unlock with it (the prompt blocks this thread, not the UI);
+    /// turn it on (enroll, then one Touch ID to prove it opens the vault);
+    /// turn it off
+    touchid_unlock,
+    touchid_enroll,
+    touchid_forget,
 };
 
 /// Inputs of a job. Everything is copied into `arena` (backed by the
@@ -78,6 +84,10 @@ pub const Result = struct {
     session_expired: bool = false,
     /// update: refused, the item changed elsewhere since the edit began
     conflict: bool = false,
+    /// Touch ID: the user canceled the prompt (nothing to report)
+    canceled: bool = false,
+    /// Touch ID: the enrollment was unusable and is deleted
+    touchid_dropped: bool = false,
     /// create: the new item's id
     new_id: [64]u8 = @splat(0),
     new_id_len: usize = 0,
@@ -110,6 +120,8 @@ pub const Worker = struct {
     logout_requested: bool = false,
     quit: bool = false,
     thread: ?std.Thread = null,
+    /// the Secure Enclave (set by the GUI when this Mac has one)
+    enclave: ?core.touchid.Enclave = null,
     current: Kind = .sync,
 
     pub fn start(self: *Worker) !void {
@@ -271,6 +283,37 @@ pub const Worker = struct {
                 s.unlock(j.password) catch |e| return fail(r, e);
                 r.ok = true;
             },
+            .touchid_unlock => {
+                const en = self.enclave orelse return r.setMessage("Touch ID is not available on this Mac.", .{});
+                var key = core.touchid.unlockKey(s, en, "unlock your vault") catch |e| return failTouchId(r, e);
+                defer key.wipe();
+                s.unlockWithKey(key) catch |e| return fail(r, e);
+                r.ok = true;
+            },
+            .touchid_enroll => {
+                const en = self.enclave orelse return r.setMessage("Touch ID is not available on this Mac.", .{});
+                core.touchid.enroll(s, en) catch |e| return fail(r, e);
+                var key = core.touchid.unlockKey(s, en, "turn on Touch ID unlock") catch |e| {
+                    core.touchid.forget(s);
+                    return failTouchId(r, e);
+                };
+                defer key.wipe();
+                var got: [64]u8 = undefined;
+                var want: [64]u8 = undefined;
+                defer secure.zero(&got);
+                defer secure.zero(&want);
+                key.toBytes(&got);
+                (s.user_key orelse return fail(r, error.Locked)).toBytes(&want);
+                if (!std.crypto.timing_safe.eql([64]u8, got, want)) {
+                    core.touchid.forget(s);
+                    return r.setMessage("Touch ID unlock could not be turned on.", .{});
+                }
+                r.ok = true;
+            },
+            .touchid_forget => {
+                core.touchid.forget(s);
+                r.ok = true;
+            },
             .sync => {
                 s.sync() catch |e| return fail(r, e);
                 r.ok = true;
@@ -318,6 +361,19 @@ pub const Worker = struct {
                     r.setMessage("Invalid master password.", .{});
                 }
             },
+        }
+    }
+
+    fn failTouchId(r: *Result, e: anyerror) void {
+        r.ok = false;
+        switch (e) {
+            error.TouchIdCanceled => r.canceled = true,
+            error.TouchIdLockout => r.setMessage("Touch ID is locked after too many tries. Unlock with your master password; Touch ID works again once the Mac has been unlocked with its password.", .{}),
+            error.TouchIdInvalid, error.NotEnrolled => {
+                r.touchid_dropped = true;
+                r.setMessage("Touch ID unlock was turned off: its key no longer opens this vault (the fingerprints or the account's keys changed). Unlock with your master password, then turn it on again in Settings.", .{});
+            },
+            else => fail(r, e),
         }
     }
 

@@ -174,6 +174,12 @@ pub fn settings(app: *App, ui: x.Ui) void {
         changed = true;
     }
     if (x.switch_(ui, "Lock when the Mac sleeps, locks its screen or switches user", &s.lock_on_sleep, null)) changed = true;
+    if (app.touchid_available and app.screen == .vault) {
+        var on = app.touchid_enrolled;
+        const flipped = x.switch_(ui, "Unlock with Touch ID", &on, "The vault key is kept for this Mac's Secure Enclave, which gives it back only after Touch ID with the fingerprints enrolled now.");
+        x.mark(ui, "settings.touchid");
+        if (flipped and !app.busy()) _ = app.submit(Job.init(if (on) .touchid_enroll else .touchid_forget));
+    }
     var ci = indexIn(&clip_values, s.clipboard_seconds);
     if (x.select(ui, "clip", &clip_labels, &ci, x.o(c.cui_select_opts, .{ .label = "Clear copied values from the clipboard after", .width = x.fill }))) {
         s.clipboard_seconds = clip_values[@intCast(ci)];

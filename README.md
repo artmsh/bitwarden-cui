@@ -10,7 +10,7 @@
 <p align="center"><sub>The test account's GitHub item, drawn by the software renderer in the headless test harness with fixture data (<a href="docs/images/capture.sh">docs/images/capture.sh</a>).</sub></p>
 
 > [!WARNING]
-> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 198 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
+> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 221 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
 
 ## Features
 
@@ -25,6 +25,7 @@
   - KDFs: PBKDF2 and Argon2id.
   - Two-step login: authenticator app, email, YubiKey OTP, security keys and passkeys (WebAuthn), and personal or organization Duo.
   - Offline unlock from the encrypted copy of the last sync.
+  - Touch ID unlock (Settings, off by default). The vault key is kept for a Secure Enclave key that answers only after Touch ID with the fingerprints enrolled when it was turned on. Re-prompt on items still asks for the master password. [SECURITY.md](SECURITY.md#touch-id-unlock) has the design.
   - Sync in the background: at unlock, when the window gains focus at least 5 minutes after the last sync, and every 15 minutes while it keeps focus; never while locked. The selected item stays selected; one moved to the trash elsewhere closes. A failed background sync shows "Sync failed" and Retry in the sidebar's status line, with the reason in its tooltip, instead of a toast.
   - When the server ends the session (another device revoked it, or the master password changed there), the master password logs in again over the vault, and an open edit survives. "Log out" there keeps the offline copy until the next login.
 - **Locking, clipboard and certificates.**
@@ -45,7 +46,7 @@
 ## Scope
 
 - **For:** one person using a Vaultwarden or Bitwarden account from a Mac, who wants a native client with a small memory footprint. It has been tested only against Vaultwarden.
-- **Not for:** anyone who needs Send, single sign-on, Touch ID unlock, browser autofill, the SSH agent or attachment downloads. For those, use [Bitwarden's desktop app](https://bitwarden.com/download/).
+- **Not for:** anyone who needs Send, single sign-on, browser autofill, the SSH agent or attachment downloads. For those, use [Bitwarden's desktop app](https://bitwarden.com/download/).
 - **Support:** personal project, not published; no support is offered.
 
 ## Requirements
@@ -90,6 +91,7 @@ Each suite checks one thing:
 - `tests/gui-e2e.sh` checks reads and edits made through the window.
 - `tests/gui-r3.sh` checks text in other scripts (ink where the text is, per script), search folding, re-prompted notes, hidden passwords in the editor, card brands, items deleted elsewhere while edited, and an expired session.
 - `tests/gui-r4.sh` checks times in the Mac's time zone (and a zone change while open) and background sync: focus, the 5- and 15-minute intervals, a change made elsewhere, an unreachable server, Retry, and nothing while locked.
+- `tests/gui-touchid.sh` checks Touch ID unlock through the window with the real Secure Enclave: turning it on and off, unlock and sync, re-prompt, the user key gone from memory after lock, cancel, lockout, a damaged enrollment, and Log out. Nobody is at the sensor, so its enclave key has no Touch ID requirement; `tests/touchid-manual.md` is the check with a finger.
 - `tests/gui-sidebar.sh` checks the sidebar with 300 extra folders: wheel scrolling to the end and back, the status line in place, a long name inside the sidebar, the scroll position and filter kept over a sync, and the Folders dialog's list.
 - `tests/gui-regress.sh` checks the window with oversized items and long pastes, odd names, custom fields past the 16th, re-prompt on old passwords, Escape and unsaved changes, focus, search, lock, and an edit that races another client.
 - `tests/twofactor-e2e.sh` checks WebAuthn and the Duo redirect.
@@ -116,7 +118,7 @@ The UI is drawn by a patched fork of [CUI](https://yappologistic.github.io/CUI/)
 
 - **Attachments** are listed by name and size but can only be downloaded from the web vault.
 - **Passkeys** stored in login items are shown and preserved on edit, but they cannot be used to sign in anywhere.
-- **Missing features:** Send, import and export, archive, SSO login, Touch ID unlock, browser integration and the SSH agent.
+- **Missing features:** Send, import and export, archive, SSO login, browser integration and the SSH agent.
 - **Duo** is tested only up to the redirect back to the app. A full Duo login needs a Duo tenant, which the test setup lacks.
 - **TLS 1.2 with ECDSA:** a server limited to TLS 1.2 with an ECDSA certificate cannot be reached, because Zig's TLS 1.2 client offers no ECDSA cipher suites.
 - **Platform:** macOS only, and only Apple silicon has been tested.

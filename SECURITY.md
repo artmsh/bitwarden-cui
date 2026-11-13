@@ -12,8 +12,37 @@ Everything lives in `~/Library/Application Support/BitwardenCUI` (or `$BWCUI_HOM
 | `account.json` | Server, email and KDF parameters. Also the protected user key (encrypted with the master key, as the server stores it), the protected RSA private key, and the refresh token encrypted with the user key. |
 | `vault.json` | The last `/api/sync` response, with field values encrypted as on the server. It lets the app unlock offline. |
 | `settings.json` | UI preferences. |
+| `touchid.json` | Only while Touch ID unlock is on: a Secure Enclave key blob, an ephemeral P-256 public key, and the user key wrapped for them (below). |
 
-None of these is usable without the master password. There is no Touch ID or keychain-backed unlock, so no key is stored outside these files.
+Without Touch ID unlock, none of these is usable without the master password.
+
+### Touch ID unlock
+
+Turning it on in Settings (`src/touchid.zig`, `src/platform/touchid.swift`):
+
+- The Secure Enclave makes a P-256 key that never leaves it. Its access control is `privateKeyUsage` plus `biometryCurrentSet`, with protection class `AfterFirstUnlockThisDeviceOnly`. It answers only after Touch ID, with the fingerprints enrolled at that moment. The blob in `touchid.json` is meaningful only to this Mac's enclave.
+- An ephemeral P-256 key made in Zig does ECDH with the enclave key's public half. HKDF-SHA256 (salt `bwcui touch id v1`, info: user id and server) turns the shared secret into a 64-byte key. That key wraps the user key as an AES-CBC + HMAC EncString. The ephemeral private key and every intermediate are wiped at once.
+- One Touch ID right after enrolling proves the stored key opens the vault; if it does not, the file is deleted.
+
+Unlocking with it:
+
+- The enclave does the ECDH after Touch ID, from the worker thread, so the prompt does not block the window. The prompt has no reuse window.
+- The same HKDF unwraps the user key. It must then open the refresh token in `account.json`, the same MAC check the master password passes. The vault opens with exactly the state a password unlock leaves, and syncs.
+- Swift (CryptoKit) handles only the enclave calls. The 32-byte shared secret is copied straight into a buffer the Zig side wipes. Everything else stays in wiped Zig memory. `tests/gui-touchid.sh` finds no copy of the user key in memory after lock.
+
+When it stops working:
+
+- **Cancel or "Use password":** nothing changes, and typing goes to the password field.
+- **Lockout** after too many failed fingers: a message. The enrollment stays, and Touch ID works again once the Mac has been unlocked with its password.
+- **Unusable enrollment:** another set of fingerprints, a key rotated on the server, or a damaged or edited `touchid.json` deletes the file and says so. The master password unlocks.
+- **Settings or Log out:** turning it off in Settings deletes the file, and so does Log out.
+
+Policy:
+
+- At launch, the lock screen asks for Touch ID once by itself. After a lock (sleep, the timeout), it waits for the button, because the Mac may be unattended.
+- Master-password re-prompt on items still asks for the master password.
+- Anyone who can pass Touch ID on this Mac, as this user, can open the vault without the master password. That is the point of the feature, and it is off by default.
+- Malware running as the user can read `touchid.json` but cannot use it without a finger on the sensor.
 
 ## In memory
 

@@ -22,7 +22,7 @@ fn ErrorText() type {
         fn clear(self: *@This()) void {
             self.buf[0] = 0;
         }
-        fn get(self: *const @This()) ?[*:0]const u8 {
+        pub fn get(self: *const @This()) ?[*:0]const u8 {
             return if (self.buf[0] == 0) null else &self.buf;
         }
     };
@@ -350,6 +350,8 @@ fn pollBrowser(app: *App) void {
 pub fn lockScreen(app: *App, ui: x.Ui) void {
     const k = &app.lock;
     const unlocking = app.busyWith(.unlock);
+    const touching = app.busyWith(.touchid_unlock);
+    const touch = app.touchid_available and app.touchid_enrolled;
     // a lock or logout still wiping, or a job finishing: wait
     const busy = app.busy();
     centered(ui, 400);
@@ -369,6 +371,18 @@ pub fn lockScreen(app: *App, ui: x.Ui) void {
         x.mark(ui, "lock.discarded");
     }
     if (x.button(ui, "Unlock", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .full_width = true, .size = c.CUI_SIZE_LG, .loading = unlocking, .disabled = busy and !unlocking }))) submit = true;
+    var want_touch = false;
+    if (touch) {
+        if (x.hit(ui, "lock.touchid", x.button(ui, "Unlock with Touch ID", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_SECONDARY, .full_width = true, .size = c.CUI_SIZE_LG, .icon = c.CUI_ICON_FINGERPRINT, .loading = touching, .disabled = busy and !touching })))) want_touch = true;
+        // at launch, ask once by itself (not after a lock: the Mac may be
+        // unattended then)
+        if (!app.touchid_auto_done and @import("app.zig").touchid_biometry) want_touch = true;
+        app.touchid_auto_done = true;
+    }
+    if (want_touch and !busy) {
+        k.err.clear();
+        _ = app.submit(Job.init(.touchid_unlock));
+    }
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .justify = c.CUI_JUSTIFY_CENTER }));
     if (x.button(ui, "Log out", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .disabled = busy }))) app.logout(null);
     x.end(ui);
