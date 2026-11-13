@@ -1,0 +1,2 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+Logout required before server config update.

@@ -1,0 +1,32 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   M6: both odd-name items found
+ok   M6: Edit on screen (regress:hdr
+second line	tab…)
+ok   M6: trash on screen (regress:hdr
+second line	tab…)
+ok   M6: Edit on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: trash on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: rows of an item with 3000-character values keep their buttons on screen
+ok   m1: the password was copied
+ok   m1: nothing left on the pasteboard after ⌘L
+ok   m3: ⌘N opens the editor
+ok   m3: an untouched new item is not 'unsaved'
+ok   m3: Escape closes an unchanged editor
+ok   m3: typed changes are 'unsaved' (quit is refused)
+ok   m3: Escape with changes keeps the editor open
+ok   m3: and says why
+ok   m3: a second Escape discards
+ok   M1: saved (editor closed)
+ok   M1: username changed
+ok   M1: all 18 websites kept
+ok   M1: website order kept
+ok   M1: all 26 fields kept
+ok   M1: 3000-character field value kept
+ok   M1: 1500-character password kept
+ok   M1: 7000-character notes kept
+ok   M1: nothing pushed to password history
+ok   m5: the editor stays open
+ok   m5: and says the item changed
+ok   m5: the other client's change survives
+
+27 passed, 0 failed

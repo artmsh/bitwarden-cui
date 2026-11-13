@@ -23,6 +23,7 @@ const c = @import("c");
 const App = @import("gui/app.zig").App;
 const x = @import("gui/cuix.zig");
 const vv = @import("gui/vault_view.zig");
+const edit_ui = @import("gui/editor.zig");
 
 const secure = core.secure;
 const W = 1100;
@@ -85,6 +86,13 @@ fn shot(name: []const u8) void {
     const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/{s}", .{ out_dir, name }, 0) catch return;
     _ = c.cui_write_png(path.ptr, px.ptr, w, @intCast(h), w * 4);
     std.debug.print("shot {s}\n", .{path});
+}
+
+/// A screenshot of `screen`, or a failed run: a vault that locked itself
+/// mid-run (sleep, the timeout) must not pass as the screens after it.
+fn shotOn(screen: @TypeOf(app.screen), name: []const u8) void {
+    if (app.screen != screen) failf("{s}: the window shows {t}, not {t}", .{ name, app.screen, screen });
+    shot(name);
 }
 
 /// A secret kept masked: plain = masked ^ mask, never stored whole.
@@ -159,6 +167,8 @@ fn readPassword() Masked {
 }
 
 fn unlock(pw: *const Masked) bool {
+    // the password goes into the lock screen's field and nowhere else
+    if (app.screen != .locked) return false;
     pw.typeIn();
     const typed = std.mem.sliceTo(&app.lock.password, 0).len;
     key(c.CUI_KEY_ENTER, 0);
@@ -182,6 +192,7 @@ pub fn main(init: std.process.Init) !void {
 
     // rw: tall enough that the whole item window is on screen
     if (std.mem.eql(u8, mode, "rw")) H = 1500;
+    if (std.mem.eql(u8, mode, "regress") or std.mem.eql(u8, mode, "r3")) H = 900;
     x.probe = &probe;
     app = try App.create(secure.allocator, io, env.get("BWCUI_HOME"), env.get("HOME") orelse "/tmp");
     defer app.destroy();
@@ -207,13 +218,13 @@ pub fn main(init: std.process.Init) !void {
             shot("00-login.png");
             return;
         }
-        shot("01-lock.png");
+        shotOn(.locked, "01-lock.png");
         if (!unlock(&pw)) return fail("unlock");
         if (!waitIdle(60)) return fail("sync");
-        shot("02-vault.png");
+        shotOn(.vault, "02-vault.png");
         key(c.CUI_KEY_DOWN, 0);
         frames(30);
-        shot("03-item.png");
+        shotOn(.vault, "03-item.png");
         if (app.session.vault) |*v| {
             // a login with a TOTP seed, if there is one
             for (v.ciphers) |*cph| if (cph.kind == .login and cph.field(.totp) != null and !cph.deleted) {
@@ -228,30 +239,30 @@ pub fn main(init: std.process.Init) !void {
                 sleepMs(200);
             }
             frames(30);
-            shot("04-login-item.png");
+            shotOn(.vault, "04-login-item.png");
             app.vault.filter = .trash;
             frames(20);
-            shot("05-trash.png");
+            shotOn(.vault, "05-trash.png");
             app.vault.filter = .all;
             frames(5);
         }
         key(c.CUI_KEY_N, c.CUI_MOD_SUPER);
         frames(30);
-        shot("06-editor-new.png");
+        shotOn(.vault, "06-editor-new.png");
         app.closeEditor();
         frames(5);
         key(c.CUI_KEY_G, c.CUI_MOD_SUPER);
         frames(30);
-        shot("07-generator.png");
+        shotOn(.vault, "07-generator.png");
         app.gen.wipe();
         app.settings_ui.open = true;
         frames(30);
-        shot("08-settings.png");
+        shotOn(.vault, "08-settings.png");
         app.settings_ui.open = false;
         frames(5);
         key(c.CUI_KEY_L, c.CUI_MOD_SUPER);
         _ = waitIdle(10);
-        shot("09-locked.png");
+        shotOn(.locked, "09-locked.png");
         // window resized and back: new surfaces, possibly at a freed one's address
         const h0 = H;
         for ([_]u32{ 600, h0, 640, h0 }) |h| {
@@ -274,6 +285,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (std.mem.eql(u8, mode, "rw")) return readWrite(&pw);
+    if (std.mem.eql(u8, mode, "regress")) return regress(&pw);
+    if (std.mem.eql(u8, mode, "r3")) return round3(&pw);
     if (std.mem.eql(u8, mode, "autolock")) return autoLock(&pw);
     if (std.mem.eql(u8, mode, "login-error")) return loginError(&pw, env.get("HARNESS_SERVER") orelse fail("HARNESS_SERVER"));
 
@@ -314,6 +327,28 @@ pub fn main(init: std.process.Init) !void {
             if (ip.scan("item password while shown (expect >= 1)") < 1) failures += 1;
         } else std.debug.print("no login with a password to reveal\n", .{});
 
+        // a right-to-left password: drawn through the shaper, whose cache
+        // keeps copies of the text it shaped
+        var rtl_pw: ?Masked = null;
+        if (app.session.vault) |*v| {
+            for (v.ciphers) |*cph| if (!cph.deleted and std.mem.eql(u8, cph.plain_name, "memscan:rtl")) {
+                const p = (v.decryptField(secure.allocator, cph, .password) catch null) orelse continue;
+                defer secure.allocator.free(p);
+                rtl_pw = Masked.fromPlain(p);
+                app.vault.select(cph.id);
+                frames(3);
+                vv.requestSecret(app, cph, .{ .reveal = .password });
+                frames(10);
+                break;
+            };
+        }
+        if (rtl_pw) |*rp| {
+            if (rp.scan("right-to-left password while shown (expect >= 1)") < 1) failures += 1;
+        } else {
+            std.debug.print("no item memscan:rtl\n", .{});
+            failures += 1;
+        }
+
         // master password: wiped as soon as unlock is done
         if (pw.scan("master password while unlocked (expect 0)") != 0) failures += 1;
 
@@ -347,6 +382,9 @@ pub fn main(init: std.process.Init) !void {
         _ = waitIdle(10);
         frames(10);
         if (item_pw) |*ip| if (ip.scan("item password after lock (expect 0)") != 0) {
+            failures += 1;
+        };
+        if (rtl_pw) |*rp| if (rp.scan("right-to-left password after lock (expect 0)") != 0) {
             failures += 1;
         };
         if (pw.scan("master password after lock (expect 0)") != 0) failures += 1;
@@ -457,7 +495,7 @@ fn readWrite(pw: *const Masked) void {
     replace("editor.notes", "notes from the window ✓");
     const tok_i = blk: {
         const e = app.editor.?;
-        for (e.custom[0..e.custom_count], 0..) |*f, i| if (std.mem.eql(u8, std.mem.sliceTo(&f.name, 0), "api token")) break :blk i;
+        for (e.custom.items, 0..) |*f, i| if (std.mem.eql(u8, f.name.get(), "api token")) break :blk i;
         return fail("no 'api token' field in the item window");
     };
     replace(std.fmt.allocPrint(a, "editor.custom{d}.value", .{tok_i}) catch unreachable, "ghp_from_window");
@@ -625,4 +663,754 @@ fn autoLock(pw: *const Masked) void {
     std.debug.print("autolock: unlocked at 0 s, activity at {d} ms, locked at {d} ms ({d} ms after the activity)\n", .{ active - opened, locked - opened, after });
     if (after < 60_000 or after > 62_000) return failf("locked {d} ms after the activity, not 60-62 s", .{after});
     std.debug.print("autolock: ok\n", .{});
+}
+
+// ===================================================================== regress
+
+/// The item named `name`, selected and shown.
+fn selectNamed(name: []const u8) ?[]const u8 {
+    const v = &(app.session.vault orelse return null);
+    for (v.ciphers) |*cph| if (!cph.deleted and std.mem.eql(u8, cph.plain_name, name)) {
+        app.vault.select(cph.id);
+        frames(10);
+        return cph.id;
+    };
+    return null;
+}
+
+fn onScreen(name: []const u8) bool {
+    frames(2);
+    const r = probe.find(name) orelse return false;
+    return r.w > 0 and r.h > 0 and r.x >= 0 and r.y >= 0 and r.x + r.w <= W and r.y + r.h <= @as(f32, @floatFromInt(H));
+}
+
+/// Click if the widget is on screen; false (and nothing clicked) if not.
+fn tryClick(name: []const u8) bool {
+    if (!onScreen(name)) return false;
+    click(name);
+    return true;
+}
+
+fn editorOpen() bool {
+    frames(3);
+    return app.editor != null;
+}
+
+fn editorError() []const u8 {
+    const e = app.editor orelse return "";
+    return std.mem.sliceTo(&e.err, 0);
+}
+
+fn unsavedFlag() ?bool {
+    if (!@hasDecl(c, "bwp_unsaved")) return null;
+    return c.bwp_unsaved();
+}
+
+/// Scroll the pane under the widget until it is in the middle band of the
+/// window (a scroll area shorter than the window clips what is at its
+/// edges: a click there would land outside it).
+fn scrollTo(name: []const u8) bool {
+    var i: usize = 0;
+    while (i < 80) : (i += 1) {
+        const r = probe.find(name) orelse {
+            std.debug.print("harness: scrollTo {s}: no such widget\n", .{name});
+            return false;
+        };
+        const hh: f32 = @floatFromInt(H);
+        if (onScreen(name) and r.y >= hh * 0.15 and r.y + r.h <= hh * 0.65) return true;
+        c.cui_input_mouse_move(ui, @max(1, @min(W - 1, r.x + r.w / 2)), hh / 2);
+        step();
+        c.cui_input_scroll(ui, 0, if (r.y > hh / 2) -3 else 3);
+        frames(4);
+    }
+    const ok = onScreen(name);
+    if (!ok) {
+        if (probe.find(name)) |r| std.debug.print("harness: scrollTo {s}: still at {d:.0},{d:.0} {d:.0}x{d:.0}\n", .{ name, r.x, r.y, r.w, r.h }) else std.debug.print("harness: scrollTo {s}: no such widget\n", .{name});
+    }
+    return ok;
+}
+
+/// After a check closed the editor it should have kept: open it again.
+fn reopenOvercap() void {
+    app.gen.open = false;
+    if (app.editor != null) app.closeEditor();
+    frames(5);
+    _ = selectNamed("regress:overcap");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    frames(10);
+    if (app.editor == null) std.debug.print("harness: could not reopen regress:overcap\n", .{});
+}
+
+fn editorText(k: core.vault.FieldKind) []const u8 {
+    const e = app.editor orelse return "";
+    return e.value(k).get();
+}
+
+fn editorName() []const u8 {
+    const e = app.editor orelse return "";
+    return e.name.get();
+}
+
+fn discardArmed() bool {
+    const e = app.editor orelse return false;
+    return e.discard_armed;
+}
+
+fn listed(name: []const u8) bool {
+    const v = &(app.session.vault orelse return false);
+    for (app.vault.items.items) |ix| if (std.mem.eql(u8, v.ciphers[ix].plain_name, name)) return true;
+    return false;
+}
+
+fn waitFile(path: []const u8, seconds: u32) bool {
+    var i: u32 = 0;
+    while (i < seconds * 10) : (i += 1) {
+        if (std.Io.Dir.cwd().access(io, path, .{})) |_| return true else |_| {}
+        step();
+        sleepMs(100);
+    }
+    return false;
+}
+
+/// Checks for the window findings of the QA report, on items
+/// tests/gui-regress.sh prepared. Writes <out-dir>/regress.json; the script
+/// compares it, and the server afterwards, with what is expected.
+fn regress(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    c.bwp_clipboard_use("local.bwcui.harness.regress");
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+
+    // ---- M6: header actions stay on screen whatever the name ----
+    const Hdr = struct { name: []const u8, edit: bool, delete: bool };
+    var hdrs: std.ArrayList(Hdr) = .empty;
+    if (app.session.vault) |*v| {
+        var names: std.ArrayList([]const u8) = .empty;
+        for (v.ciphers) |*cph| if (!cph.deleted and std.mem.startsWith(u8, cph.plain_name, "regress:hdr")) names.append(a, a.dupe(u8, cph.plain_name) catch "") catch {};
+        for (names.items) |n| {
+            _ = selectNamed(n) orelse continue;
+            hdrs.append(a, .{ .name = n[0..@min(n.len, 40)], .edit = onScreen("detail.edit"), .delete = onScreen("detail.delete") }) catch {};
+        }
+    }
+    shot("regress-01-long-name.png");
+
+    // ---- the detail rows of an item with very long values ----
+    _ = selectNamed("regress:overcap") orelse return fail("no item regress:overcap");
+    const rows_ok = onScreen("detail.copy.password") and onScreen("detail.copy.username") and onScreen("detail.edit");
+    shot("regress-01b-long-values.png");
+
+    // ---- m1: lock takes a copied secret off the pasteboard ----
+    const copied_pw = if (onScreen("detail.copy.password")) copied(a, "detail.copy.password", null) else "";
+    key(c.CUI_KEY_L, c.CUI_MOD_SUPER);
+    _ = waitIdle(10);
+    frames(5);
+    const after_lock = if (c.bwp_clipboard_get()) |p| a.dupe(u8, std.mem.span(p)) catch "" else "";
+    if (app.screen != .locked) return fail("⌘L did not lock");
+    if (!unlock(pw)) return fail("unlock again");
+    if (!waitIdle(60)) return fail("sync again");
+
+    // ---- m3: Escape closes an unchanged editor ----
+    key(c.CUI_KEY_N, c.CUI_MOD_SUPER);
+    const new_opened = editorOpen();
+    const new_unsaved = unsavedFlag();
+    key(c.CUI_KEY_ESCAPE, 0);
+    const esc_closed_clean = !editorOpen();
+    if (app.editor != null) app.closeEditor();
+
+    // ---- m3: with changes, Escape asks first ----
+    _ = selectNamed("regress:overcap") orelse return fail("no item regress:overcap");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open");
+    replace("editor.username", "typed, never saved");
+    const dirty_unsaved = unsavedFlag();
+    key(c.CUI_KEY_ESCAPE, 0);
+    const esc1_open = editorOpen();
+    const esc1_msg = a.dupe(u8, editorError()) catch "";
+    key(c.CUI_KEY_ESCAPE, 0);
+    const esc2_closed = !editorOpen();
+    if (app.editor != null) app.closeEditor();
+
+    // ---- M1: editing an item with more than the old editor held ----
+    _ = selectNamed("regress:overcap") orelse return fail("no item regress:overcap");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (overcap)");
+    replace("editor.username", "overcap-user-2");
+    shot("regress-02-overcap-edit.png");
+    click("editor.save");
+    if (!waitIdle(60)) return fail("save");
+    const overcap_saved = !editorOpen();
+    const overcap_err = a.dupe(u8, editorError()) catch "";
+    if (app.editor != null) app.closeEditor();
+
+    // ---- R2-01: custom fields past the 16th copy their own value ----
+    const Copy = struct { field: []const u8, got: []const u8 };
+    var field_copies: std.ArrayList(Copy) = .empty;
+    _ = selectNamed("regress:fields20") orelse return fail("no item regress:fields20");
+    for ([_][]const u8{ "fld15", "fld16", "fld17", "fld18", "fld19" }) |f| {
+        const mark = std.fmt.allocPrint(a, "detail.copy.custom:{s}", .{f}) catch "";
+        const got = if (scrollTo(mark)) copied(a, mark, null) else "(not on screen)";
+        field_copies.append(a, .{ .field = f, .got = got }) catch {};
+    }
+    shot("regress-04-fields20.png");
+
+    // ---- R2-02: copying an old password asks for the master password ----
+    _ = selectNamed("regress:rp-history") orelse return fail("no item regress:rp-history");
+    app.vault.show_history = true;
+    frames(5);
+    c.bwp_clipboard_use("local.bwcui.harness");
+    c.bwp_clipboard_set("", 0, false, 0);
+    const hist_on_screen = scrollTo("detail.copy.history0");
+    if (hist_on_screen) click("detail.copy.history0");
+    frames(5);
+    const hist_reprompt = app.reprompt.open;
+    const hist_clip = if (c.bwp_clipboard_get()) |p| a.dupe(u8, std.mem.span(p)) catch "" else "";
+    shot("regress-05-history-reprompt.png");
+    app.reprompt.close();
+    frames(3);
+
+    // ---- R2-06: the name field takes the keyboard on every ⌘N ----
+    var autofocus: std.ArrayList([]const u8) = .empty;
+    for (0..3) |i| {
+        key(c.CUI_KEY_N, c.CUI_MOD_SUPER);
+        frames(3);
+        const want = std.fmt.allocPrint(a, "autofocus {d}", .{i}) catch "";
+        typeText(want);
+        autofocus.append(a, a.dupe(u8, editorName()) catch "") catch {};
+        // discard: Esc asks, Esc again discards
+        key(c.CUI_KEY_ESCAPE, 0);
+        key(c.CUI_KEY_ESCAPE, 0);
+        if (app.editor != null) app.closeEditor();
+    }
+
+    // ---- R2-03: Esc closes only what is on top ----
+    _ = selectNamed("regress:overcap") orelse return fail("no item regress:overcap");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (esc layers)");
+    if (!scrollTo("editor.folder")) return fail("editor.folder cannot be scrolled to");
+    click("editor.folder");
+    frames(10);
+    shot("regress-07-select-open.png");
+    key(c.CUI_KEY_ESCAPE, 0);
+    const esc_select_editor_open = editorOpen();
+    if (!esc_select_editor_open) reopenOvercap(); // (the defect: go on with the next check)
+    _ = scrollTo("editor.generate");
+    click("editor.generate");
+    frames(5);
+    const gen_opened = app.gen.open;
+    key(c.CUI_KEY_ESCAPE, 0);
+    frames(5);
+    const esc_gen_closed = !app.gen.open;
+    const esc_gen_editor_open = editorOpen();
+    if (!esc_gen_editor_open) reopenOvercap();
+    // the same with changes: the Esc that closes the generator does not arm the discard
+    _ = scrollTo("editor.username");
+    replace("editor.username", "changed before the generator");
+    _ = scrollTo("editor.generate");
+    click("editor.generate");
+    frames(5);
+    key(c.CUI_KEY_ESCAPE, 0);
+    frames(5);
+    const esc_gen_dirty_armed = discardArmed();
+    const esc_gen_dirty_open = editorOpen();
+    if (!esc_gen_dirty_open) {
+        reopenOvercap();
+        _ = scrollTo("editor.username");
+        replace("editor.username", "changed again");
+    }
+
+    // ---- R2-04: changes after the warning need a new warning ----
+    // from a fresh editor with one change
+    reopenOvercap();
+    _ = scrollTo("editor.username");
+    replace("editor.username", "one change");
+    key(c.CUI_KEY_ESCAPE, 0); // the warning
+    const armed = discardArmed();
+    _ = scrollTo("editor.username");
+    replace("editor.username", "more work after the warning");
+    key(c.CUI_KEY_ESCAPE, 0);
+    const after_more_open = editorOpen();
+    key(c.CUI_KEY_ESCAPE, 0);
+    const then_discarded = !editorOpen();
+    if (app.editor != null) app.closeEditor();
+
+    // ---- R2-07: a long paste is kept whole ----
+    const long_paste = a.alloc(u8, 3000) catch return fail("out of memory");
+    @memset(long_paste, 'Q');
+    long_paste[long_paste.len - 1] = '!';
+    key(c.CUI_KEY_N, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("⌘N (paste)");
+    typeText("regress:paste");
+    c.bwp_clipboard_use("local.bwcui.harness");
+    c.bwp_clipboard_set(long_paste.ptr, long_paste.len, false, 0);
+    click("editor.password");
+    key(c.CUI_KEY_V, c.CUI_MOD_SUPER);
+    const pasted_len = editorText(.password).len;
+    click("editor.save");
+    if (!waitIdle(60)) return fail("paste save");
+    const paste_saved = !editorOpen();
+    const paste_err = a.dupe(u8, editorError()) catch "";
+    if (app.editor != null) app.closeEditor();
+    c.bwp_clipboard_set("", 0, false, 0);
+
+    // ---- R2-09: search folds case beyond ASCII ----
+    search("PÄSSW");
+    const search_upper = listed("regress:Pässwörd");
+    search("pässw");
+    const search_lower = listed("regress:Pässwörd");
+    search("");
+
+    // ---- R2-05: a lock that drops unsaved changes says so ----
+    _ = selectNamed("regress:overcap") orelse return fail("no item regress:overcap");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (lock)");
+    replace("editor.username", "typed, then locked");
+    key(c.CUI_KEY_L, c.CUI_MOD_SUPER);
+    _ = waitIdle(10);
+    frames(5);
+    const lock_from_editor = app.screen == .locked;
+    if (!lock_from_editor) {
+        // never type the master password into whatever is still open
+        app.closeEditor();
+        app.lockNow();
+        _ = waitIdle(10);
+        frames(5);
+    }
+    const lock_note_flag = app.lock.discarded_draft;
+    const lock_note_shown = onScreen("lock.discarded");
+    shot("regress-06-lock-discarded.png");
+    if (!unlock(pw)) return fail("unlock (lock note)");
+    if (!waitIdle(60)) return fail("sync (lock note)");
+    const lock_note_cleared = !app.lock.discarded_draft;
+
+    // ---- m5, R2-13: a save racing another client's edit is refused; on a
+    // short window the footer stays reachable and "Discard and reload" works
+    H = 760;
+    frames(5);
+    _ = selectNamed("regress:race") orelse return fail("no item regress:race");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (race)");
+    const ready = std.fmt.allocPrint(a, "{s}/race-ready", .{out_dir}) catch "";
+    const raced = std.fmt.allocPrint(a, "{s}/race-done", .{out_dir}) catch "";
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ready, .data = "1" }) catch return fail("race-ready");
+    if (!waitFile(raced, 120)) return fail("the script did not edit the race item");
+    replace("editor.username", "set in the window (stale)");
+    click("editor.save");
+    if (!waitIdle(60)) return fail("race save");
+    const race_open = editorOpen();
+    const race_err = a.dupe(u8, editorError()) catch "";
+    shot("regress-03-race.png");
+    const race_save_on_screen = onScreen("editor.save");
+    const race_reload_on_screen = onScreen("editor.reload");
+    if (race_reload_on_screen) click("editor.reload");
+    _ = waitIdle(60);
+    frames(10);
+    const reload_open = editorOpen();
+    const reload_username = a.dupe(u8, editorText(.username)) catch "";
+    if (app.editor != null) app.closeEditor();
+    H = 900;
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .headers = hdrs.items,
+        .long_value_rows_on_screen = rows_ok,
+        .copied_password_len = copied_pw.len,
+        .clipboard_after_lock = after_lock,
+        .new_editor_opened = new_opened,
+        .new_editor_unsaved = new_unsaved,
+        .esc_closes_unchanged = esc_closed_clean,
+        .dirty_unsaved = dirty_unsaved,
+        .esc_with_changes_keeps_open = esc1_open,
+        .esc_with_changes_message = esc1_msg,
+        .second_esc_discards = esc2_closed,
+        .overcap_saved = overcap_saved,
+        .overcap_error = overcap_err,
+        .race_editor_open = race_open,
+        .race_error = race_err,
+        .race_save_on_screen = race_save_on_screen,
+        .race_reload_on_screen = race_reload_on_screen,
+        .reload_open = reload_open,
+        .reload_username = reload_username,
+        .field_copies = field_copies.items,
+        .history_copy_on_screen = hist_on_screen,
+        .history_copy_reprompt = hist_reprompt,
+        .history_copy_clipboard = hist_clip,
+        .autofocus = autofocus.items,
+        .esc_select_editor_open = esc_select_editor_open,
+        .generator_opened = gen_opened,
+        .esc_generator_closed = esc_gen_closed,
+        .esc_generator_editor_open = esc_gen_editor_open,
+        .esc_generator_dirty_open = esc_gen_dirty_open,
+        .esc_generator_dirty_armed = esc_gen_dirty_armed,
+        .esc_armed = armed,
+        .esc_after_more_edits_open = after_more_open,
+        .esc_then_discarded = then_discarded,
+        .pasted_len = pasted_len,
+        .paste_saved = paste_saved,
+        .paste_error = paste_err,
+        .search_upper = search_upper,
+        .search_lower = search_lower,
+        .lock_note_flag = lock_note_flag,
+        .lock_note_shown = lock_note_shown,
+        .lock_note_cleared = lock_note_cleared,
+        .lock_from_editor = lock_from_editor,
+    }, .{}, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/regress.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write regress.json");
+    c.bwp_clipboard_set("", 0, false, 0);
+    c.bwp_clipboard_use(null);
+    std.debug.print("regress: done\n", .{});
+}
+
+// ===================================================================== round 3
+
+/// What a stretch of the window shows as text: columns (in points) that hold
+/// ink, the first to the last of them, and the widest empty run between.
+const Ink = struct { extent: f32 = 0, cover: f32 = 0, gap: f32 = 0, sum: u64 = 0 };
+
+fn inkIn(r: c.cui_rect, pad_l: f32, pad_r: f32) Ink {
+    const w = W * S;
+    const h = H * S;
+    const px = shot_buf orelse (std.heap.c_allocator.alloc(u8, w * h * 4) catch return .{});
+    shot_buf = px;
+    if (!c.cui_app_screenshot(capp, px.ptr, w, @intCast(h))) return .{};
+    const s: f32 = S;
+    const x0: usize = @intFromFloat(@max(0, (r.x + pad_l) * s));
+    const x1: usize = @intFromFloat(@min(@as(f32, @floatFromInt(w)), (r.x + r.w - pad_r) * s));
+    const y0: usize = @intFromFloat(@max(0, r.y * s));
+    const y1: usize = @intFromFloat(@min(@as(f32, @floatFromInt(h)), (r.y + r.h) * s));
+    if (x1 <= x0 + 2 or y1 <= y0) return .{};
+    // the background: the stretch's most common color
+    var counts: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer counts.deinit(std.heap.c_allocator);
+    var bg: [3]u8 = .{ 255, 255, 255 };
+    var best: u32 = 0;
+    for (y0..y1) |yy| for (x0..x1) |xx| {
+        const p = px[(yy * w + xx) * 4 ..][0..3];
+        const k = @as(u32, p[0]) << 16 | @as(u32, p[1]) << 8 | p[2];
+        const e = counts.getOrPut(std.heap.c_allocator, k) catch continue;
+        if (!e.found_existing) e.value_ptr.* = 0;
+        e.value_ptr.* += 1;
+        if (e.value_ptr.* > best) {
+            best = e.value_ptr.*;
+            bg = p.*;
+        }
+    };
+    var first: ?usize = null;
+    var last: usize = 0;
+    var cols: usize = 0;
+    var run: usize = 0;
+    var gap: usize = 0;
+    var sum: u64 = 0;
+    for (x0..x1) |xx| {
+        var any = false;
+        for (y0..y1) |yy| {
+            const p = px[(yy * w + xx) * 4 ..][0..3];
+            var d: u32 = 0;
+            for (0..3) |k| d += @abs(@as(i32, p[k]) - @as(i32, bg[k]));
+            if (d > 90) {
+                any = true;
+                sum += d;
+            }
+        }
+        if (any) {
+            if (first != null and run > gap) gap = run;
+            if (first == null) first = xx;
+            last = xx;
+            cols += 1;
+            run = 0;
+        } else run += 1;
+    }
+    const f = first orelse return .{};
+    const ext = last - f + 1;
+    return .{ .extent = @as(f32, @floatFromInt(ext)) / s, .cover = @as(f32, @floatFromInt(cols)) / @as(f32, @floatFromInt(ext)), .gap = @as(f32, @floatFromInt(gap)) / s, .sum = sum };
+}
+
+/// What the server sees after another client revoked this device: a
+/// refresh token it refuses, and no access token.
+fn expireSession() void {
+    _ = waitIdle(30);
+    const ses = &app.session;
+    if (ses.refresh_token) |t| secure.free(ses.gpa, t);
+    ses.refresh_token = ses.gpa.dupe(u8, "revoked-by-the-harness") catch null;
+    if (ses.access_token) |t| secure.free(ses.gpa, t);
+    ses.access_token = null;
+    ses.access_expires = 0;
+}
+
+fn storeHas(a: std.mem.Allocator, name: []const u8) bool {
+    const d = app.session.store.read(a, name) catch return false;
+    return d != null;
+}
+
+/// <out-dir>/glyph-<i>.png: the stretch `r` of the last screenshot.
+fn crop(r: c.cui_rect, i: usize) void {
+    const px = shot_buf orelse return;
+    const w = W * S;
+    const x0: usize = @intFromFloat(@max(0, r.x * S));
+    const y0: usize = @intFromFloat(@max(0, r.y * S));
+    const cw: c_int = @intFromFloat(r.w * S);
+    const ch: c_int = @intFromFloat(r.h * S);
+    var pbuf: [512]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/glyph-{d}.png", .{ out_dir, i }, 0) catch return;
+    _ = c.cui_write_png(path.ptr, px[(y0 * w + x0) * 4 ..].ptr, cw, ch, w * 4);
+}
+
+const Glyphs = struct { name: []const u8, title: Ink, search: Ink };
+
+fn clearSearch() void {
+    click("list.search");
+    key(c.CUI_KEY_A, c.CUI_MOD_SUPER);
+    key(c.CUI_KEY_BACKSPACE, 0);
+    frames(5);
+}
+
+/// Checks for round 3 (qa/reports/r3), on items tests/gui-r3.sh prepared.
+/// Writes <out-dir>/r3.json.
+fn round3(pw: *const Masked) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    c.bwp_clipboard_use("local.bwcui.harness.r3");
+    if (app.screen != .locked) return fail("expected the lock screen (log in with the CLI first)");
+    if (!unlock(pw)) return fail("unlock");
+    if (!waitIdle(60)) return fail("sync");
+
+    // ---- R3-03: every script the samples list shows ink, in the item's
+    // title (MEDIUM font) and typed into Search (BODY font)
+    var glyphs: std.ArrayList(Glyphs) = .empty;
+    const gpath = std.fmt.allocPrint(a, "{s}/glyphs.txt", .{out_dir}) catch return;
+    const samples = std.Io.Dir.cwd().readFileAlloc(io, gpath, a, .limited(1 << 16)) catch "";
+    var it = std.mem.splitScalar(u8, samples, '\n');
+    while (it.next()) |name| {
+        if (name.len == 0) continue;
+        _ = selectNamed(name) orelse return failf("no item '{s}'", .{name});
+        frames(3);
+        var t = probe.find("detail.title") orelse return fail("no title");
+        t.h *= 0.6; // the name's line, not the type under it
+        const title = inkIn(t, 0, 0);
+        crop(t, glyphs.items.len); // inkIn left the frame in shot_buf
+        std.debug.print("r3: title rect {d:.0},{d:.0} {d:.0}x{d:.0}\n", .{ t.x, t.y, t.w, t.h });
+        click("list.search");
+        typeText(name);
+        frames(5);
+        var sr = probe.find("list.search") orelse return fail("no search");
+        // inside the field's border
+        sr.y += sr.h * 0.2;
+        sr.h *= 0.6;
+        const sink = inkIn(sr, 30, 30);
+        clearSearch();
+        glyphs.append(a, .{ .name = name, .title = title, .search = sink }) catch {};
+    }
+    shot("r3-glyphs.png");
+
+    // ---- R3-04: queries typed into Search find their items
+    const Found = struct { query: []const u8, name: []const u8, found: bool };
+    var found: std.ArrayList(Found) = .empty;
+    const spath = std.fmt.allocPrint(a, "{s}/searches.txt", .{out_dir}) catch return;
+    const searches = std.Io.Dir.cwd().readFileAlloc(io, spath, a, .limited(1 << 16)) catch "";
+    var sit = std.mem.splitScalar(u8, searches, '\n');
+    while (sit.next()) |line| {
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        click("list.search");
+        typeText(line[0..tab]);
+        frames(5);
+        found.append(a, .{ .query = line[0..tab], .name = line[tab + 1 ..], .found = listed(line[tab + 1 ..]) }) catch {};
+        clearSearch();
+    }
+
+    // ---- R3-05: card brands as Bitwarden stores them ("Amex" for American Express)
+    _ = selectNamed("r3:amex") orelse return fail("no item r3:amex");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (r3:amex)");
+    const amex_label = if (app.editor) |e| std.mem.span(edit_ui.brands[@intCast(e.brand)]) else "";
+    if (app.editor != null) app.closeEditor();
+    frames(5);
+    _ = selectNamed("r3:visa") orelse return fail("no item r3:visa");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (r3:visa)");
+    _ = scrollTo("editor.brand");
+    click("editor.brand");
+    key(c.CUI_KEY_DOWN, 0);
+    key(c.CUI_KEY_DOWN, 0);
+    key(c.CUI_KEY_ENTER, 0);
+    frames(5);
+    const visa_label = if (app.editor) |e| std.mem.span(edit_ui.brands[@intCast(e.brand)]) else "";
+    click("editor.save");
+    _ = waitIdle(60);
+    frames(5);
+    const visa_saved = !editorOpen();
+    if (app.editor != null) app.closeEditor();
+
+    // ---- R3-01: a re-prompted note shows and copies its text only after
+    // the master password
+    _ = selectNamed("r3:rp-note") orelse return fail("no item r3:rp-note");
+    frames(5);
+    const note_shown_before = onScreen("detail.notes.text");
+    c.bwp_clipboard_use("local.bwcui.harness");
+    c.bwp_clipboard_set("", 0, false, 0);
+    const note_copy_on_screen = onScreen("detail.copy.notes");
+    if (note_copy_on_screen) click("detail.copy.notes");
+    frames(5);
+    const note_copy_reprompt = app.reprompt.open;
+    const note_clip_before = if (c.bwp_clipboard_get()) |p| a.dupe(u8, std.mem.span(p)) catch "" else "";
+    shot("r3-01-note-reprompt.png");
+    var note_clip_after: []const u8 = "";
+    var note_shown_after = false;
+    if (note_copy_reprompt) {
+        pw.typeIn();
+        key(c.CUI_KEY_ENTER, 0);
+        _ = waitIdle(60);
+        frames(5);
+        note_clip_after = if (c.bwp_clipboard_get()) |p| a.dupe(u8, std.mem.span(p)) catch "" else "";
+        note_shown_after = onScreen("detail.notes.text");
+    }
+    c.bwp_clipboard_set("", 0, false, 0);
+
+    // ---- R3-02: an item of a "hide passwords" collection (viewPassword
+    // false in the sync; set here as the server would) opens in the editor
+    // without its secrets, and saving keeps them
+    const hid = selectNamed("r3:hide") orelse return fail("no item r3:hide");
+    if (app.session.vault) |*v| for (v.ciphers) |*cph| if (std.mem.eql(u8, cph.id, hid)) {
+        cph.view_password = false;
+    };
+    frames(5);
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (r3:hide)");
+    shot("r3-02-hidden-editor.png");
+    const hide_pw = a.dupe(u8, editorText(.password)) catch "";
+    const hide_totp = a.dupe(u8, editorText(.totp)) catch "";
+    var hide_custom: std.ArrayList([]const u8) = .empty;
+    if (app.editor) |e| for (e.custom.items) |*f| hide_custom.append(a, a.dupe(u8, f.value.get()) catch "") catch {};
+    const hide_generate = onScreen("editor.generate");
+    replace("editor.username", "hide-user-2");
+    click("editor.save");
+    _ = waitIdle(60);
+    frames(5);
+    const hide_saved = !editorOpen();
+    const hide_err = a.dupe(u8, editorError()) catch "";
+    if (app.editor != null) app.closeEditor();
+
+    // ---- R3-07: the item was deleted (purged, then trashed) elsewhere
+    // while it was open in the editor
+    const Gone = struct { err: []const u8, reload_offered: bool, after_editor: bool, after_selected: bool, after_filter: []const u8, listed: bool };
+    var gone: [2]Gone = undefined;
+    for ([_][]const u8{ "r3:purged", "r3:trashed" }, 0..) |nm, gi| {
+        _ = selectNamed(nm) orelse return failf("no item {s}", .{nm});
+        key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+        if (!editorOpen()) return failf("the item window did not open ({s})", .{nm});
+        const ready = std.fmt.allocPrint(a, "{s}/gone{d}-ready", .{ out_dir, gi }) catch "";
+        const done = std.fmt.allocPrint(a, "{s}/gone{d}-done", .{ out_dir, gi }) catch "";
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ready, .data = "1" }) catch return fail("gone-ready");
+        if (!waitFile(done, 120)) return fail("the script did not delete the item");
+        replace("editor.username", "edited after the delete");
+        click("editor.save");
+        _ = waitIdle(60);
+        frames(5);
+        const err = a.dupe(u8, editorError()) catch "";
+        const offered = onScreen("editor.reload");
+        if (offered) click("editor.reload");
+        _ = waitIdle(60);
+        frames(10);
+        const st = &app.vault;
+        gone[gi] = .{
+            .err = err,
+            .reload_offered = offered,
+            .after_editor = editorOpen(),
+            .after_selected = st.selected.len > 0,
+            .after_filter = @tagName(st.filter),
+            .listed = listed(nm),
+        };
+        shot(if (gi == 0) "r3-07-purged.png" else "r3-07-trashed.png");
+        if (app.editor != null) app.closeEditor();
+        app.vault.filter = .all;
+        frames(5);
+    }
+
+    // ---- R3-06: the session ends on the server's side (a refresh token it
+    // refuses) while an edit is open: logging in again keeps the edit and
+    // the offline copy
+    _ = selectNamed("r3:expire") orelse return fail("no item r3:expire");
+    key(c.CUI_KEY_E, c.CUI_MOD_SUPER);
+    if (!editorOpen()) return fail("the item window did not open (r3:expire)");
+    replace("editor.username", "expire-user-2");
+    expireSession();
+    click("editor.save");
+    _ = waitIdle(60);
+    frames(10);
+    shot("r3-06-expired-save.png");
+    const exp_relogin = onScreen("relogin.password");
+    const exp_screen = @tagName(app.screen);
+    const exp_editor_kept = editorOpen();
+    const exp_cache_kept = storeHas(a, "account.json") and storeHas(a, "vault.json");
+    var exp_after_editor = false;
+    var exp_after_username: []const u8 = "";
+    var exp_saved = false;
+    if (exp_relogin) {
+        click("relogin.password");
+        pw.typeIn();
+        key(c.CUI_KEY_ENTER, 0);
+        _ = waitIdle(90);
+        frames(10);
+        exp_after_editor = editorOpen();
+        exp_after_username = a.dupe(u8, editorText(.username)) catch "";
+        if (exp_after_editor) {
+            click("editor.save");
+            _ = waitIdle(60);
+            frames(5);
+            exp_saved = !editorOpen();
+        }
+    }
+    if (app.editor != null) app.closeEditor();
+    // a sync finds the session over; "Log out" leads to the login screen
+    // and leaves the offline copy for an offline unlock
+    expireSession();
+    app.syncNow();
+    _ = waitIdle(60);
+    frames(10);
+    const sync_relogin = onScreen("relogin.password");
+    if (sync_relogin) click("relogin.logout");
+    _ = waitIdle(30);
+    frames(5);
+    const sync_cancel_screen = @tagName(app.screen);
+    const sync_cache_kept = storeHas(a, "account.json") and storeHas(a, "vault.json");
+
+    var out: std.Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{
+        .gone = gone,
+        .expire_relogin_offered = exp_relogin,
+        .expire_screen = exp_screen,
+        .expire_editor_kept = exp_editor_kept,
+        .expire_cache_kept = exp_cache_kept,
+        .expire_after_editor = exp_after_editor,
+        .expire_after_username = exp_after_username,
+        .expire_saved = exp_saved,
+        .sync_relogin_offered = sync_relogin,
+        .sync_cancel_screen = sync_cancel_screen,
+        .sync_cache_kept = sync_cache_kept,
+        .hide_password = hide_pw,
+        .hide_totp = hide_totp,
+        .hide_custom = hide_custom.items,
+        .hide_generate = hide_generate,
+        .hide_saved = hide_saved,
+        .hide_error = hide_err,
+        .glyphs = glyphs.items,
+        .amex_label = amex_label,
+        .visa_changed_to = visa_label,
+        .visa_saved = visa_saved,
+        .searches = found.items,
+        .note_shown_before = note_shown_before,
+        .note_copy_on_screen = note_copy_on_screen,
+        .note_copy_reprompt = note_copy_reprompt,
+        .note_clip_before = note_clip_before,
+        .note_clip_after = note_clip_after,
+        .note_shown_after = note_shown_after,
+    }, .{}, &out.writer) catch return fail("json");
+    const path = std.fmt.allocPrint(a, "{s}/r3.json", .{out_dir}) catch return;
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() }) catch return fail("write r3.json");
+    c.bwp_clipboard_set("", 0, false, 0);
+    c.bwp_clipboard_use(null);
+    std.debug.print("r3: done\n", .{});
 }

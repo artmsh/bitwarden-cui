@@ -1,0 +1,212 @@
+[
+ {
+  "area": "cli",
+  "file": "cli/001-ssh-key-create-drops-key-material.md",
+  "title": "SSH key items created through `bwcui create` lose all key material",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "cli",
+  "file": "cli/002-edit-partial-draft-erases-fields.md",
+  "title": "`bwcui edit` with a partial item JSON silently erases fields (official `bw edit item` merges)",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "cli",
+  "file": "cli/003-malformed-draft-json-panics.md",
+  "title": "Out-of-range integers in a draft JSON panic the CLI (exit 134) instead of a usage error",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "cli",
+  "file": "cli/004-concurrent-processes-file-not-found.md",
+  "title": "Two `bwcui` processes on one BWCUI_HOME make each other fail (`sync failed: FileNotFound`) and can persist a mixed `vault.json`",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "cli",
+  "file": "cli/005-generate-argument-validation.md",
+  "title": "`generate` accepts nonsense options silently and leaks raw Zig errors for unparsable ones",
+  "severity": "polish",
+  "severity_line": "- Severity: polish"
+ },
+ {
+  "area": "cli",
+  "file": "cli/006-bare-zig-errors.md",
+  "title": "Several CLI failure paths print raw Zig error identifiers instead of a `bwcui:` message",
+  "severity": "polish",
+  "severity_line": "- Severity: polish"
+ },
+ {
+  "area": "cli",
+  "file": "cli/007-dump-shape-diverges-from-bw.md",
+  "title": "`bwcui dump` is not in the `bw get item` shape it claims to emit",
+  "severity": "improvement",
+  "severity_line": "- Severity: improvement"
+ },
+ {
+  "area": "cli",
+  "file": "cli/008-create-drops-password-history.md",
+  "title": "`bwcui create` silently ignores `passwordHistory` in the draft (official `bw create item` stores it)",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "cli",
+  "file": "cli/009-edit-race-silent-revert.md",
+  "title": "A `bwcui edit` racing another client silently reverts the other client's change (no conflict detection)",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "docs",
+  "file": "docs/001-cli-append-truncates-files.md",
+  "title": "CLI stdout truncates a file opened in append mode",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "docs",
+  "file": "docs/002-cli-panics-on-bad-item-type.md",
+  "title": "CLI panics on an out-of-range item \"type\"",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "docs",
+  "file": "docs/003-error-messages-lose-reason.md",
+  "title": "Error paths print raw Zig error names, and most hide the real reason",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "docs",
+  "file": "docs/004-totp-ring-assumes-30s-period.md",
+  "title": "TOTP countdown ring assumes a 30 s period",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "docs",
+  "file": "docs/005-odd-item-names-render-badly.md",
+  "title": "Items with a spaces-only or control-character name render as blank or broken rows",
+  "severity": "polish",
+  "severity_line": "- Severity: polish"
+ },
+ {
+  "area": "docs",
+  "file": "docs/006-cli-folder-create-accepts-empty-names.md",
+  "title": "CLI folder-create accepts empty and unbounded folder names (blank sidebar rows)",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "docs",
+  "file": "docs/007-bwcui-home-edge-values.md",
+  "title": "Edge values of BWCUI_HOME / HOME fail with a bare error name",
+  "severity": "polish",
+  "severity_line": "- Severity: polish"
+ },
+ {
+  "area": "gui",
+  "file": "gui/001-long-item-name-hides-header-actions.md",
+  "title": "A long item name pushes the Edit and trash buttons out of the item header",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "gui",
+  "file": "gui/002-shots-run-not-reproducible-spurious-lock.md",
+  "title": "`shots` runs are not reproducible: the vault locked itself mid-run in 2 of ~45 runs, and the harness still exits 0",
+  "severity": "minor",
+  "severity_line": "- Severity: minor (test-harness reliability; may not be a product defect at all - see Notes)"
+ },
+ {
+  "area": "gui",
+  "file": "gui/003-undecryptable-item-hides-header-actions.md",
+  "title": "An undecryptable item hides the header action buttons",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "sec",
+  "file": "sec/001-tls-cert-validation-matrix.md",
+  "title": "TLS/certificate validation: matrix and host-matching verification",
+  "severity": "none",
+  "severity_line": "- Severity: none (verification record \u2014 no bypass found)"
+ },
+ {
+  "area": "sec",
+  "file": "sec/002-no-network-timeout.md",
+  "title": "No network timeout: login hangs forever on a silent or blackholed server",
+  "severity": "major",
+  "severity_line": "- Severity: major"
+ },
+ {
+  "area": "sec",
+  "file": "sec/003-opaque-network-errors.md",
+  "title": "Opaque \"Network\" errors: every transport failure looks the same, and the TLS 1.2+ECDSA limitation is unintelligible",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "sec",
+  "file": "sec/004-clipboard-lifecycle.md",
+  "title": "Clipboard lifecycle: verification record",
+  "severity": "none",
+  "severity_line": "- Severity: none (verification record \u2014 behaviour matches SECURITY.md except the lock case in 005)"
+ },
+ {
+  "area": "sec",
+  "file": "sec/005-lock-leaves-clipboard-secret.md",
+  "title": "Lock wipes the app's copy but leaves the secret on the system pasteboard",
+  "severity": "minor",
+  "severity_line": "- Severity: minor"
+ },
+ {
+  "area": "sec",
+  "file": "sec/006-plaintext-http-credentials.md",
+  "title": "The CLI accepts a plain-http server and sends the login hash in the clear",
+  "severity": "major",
+  "severity_line": "- **Severity: major** (security; credentials on the wire)"
+ },
+ {
+  "area": "sec",
+  "file": "sec/007-lock-quit-store-hygiene.md",
+  "title": "Lock/quit behaviour and BWCUI_HOME hygiene: verification record",
+  "severity": "none",
+  "severity_line": "- Severity: none (verification record \u2014 no defect found)"
+ },
+ {
+  "area": "sec",
+  "file": "sec/008-twofactor-and-error-ux.md",
+  "title": "Two-step login and error UX: negative paths (verification record)",
+  "severity": "minor",
+  "severity_line": "- Severity: minor (one wording issue, see \"Notes\")"
+ },
+ {
+  "area": "window",
+  "file": "window/001-editor-drops-excess-uris-and-fields.md",
+  "title": "Editor silently drops websites and custom fields beyond its fixed buffers",
+  "severity": "major",
+  "severity_line": "- **Severity: major** (silent data loss on the server)"
+ },
+ {
+  "area": "window",
+  "file": "window/002-visible-window-read-path.md",
+  "title": "Visible window: the whole read path, verified against the official CLI",
+  "severity": "none",
+  "severity_line": "- **Severity: none (verification record \u2014 no defect found)**"
+ },
+ {
+  "area": "window",
+  "file": "window/003-editor-not-dismissable-loses-draft.md",
+  "title": "Escape does not close the item editor, and \u2318W discards an unsaved draft without asking",
+  "severity": "minor",
+  "severity_line": "- **Severity: minor** (UX; can lose a draft)"
+ }
+]

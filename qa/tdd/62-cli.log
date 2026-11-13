@@ -1,0 +1,81 @@
+ok   M7: >> appends
+ok   p2: generate --length 0 (bwcui: --length must be from 5 to 128, not 0)
+ok   p2: generate --length 4 (bwcui: --length must be from 5 to 128, not 4)
+ok   p2: generate --length 129 (bwcui: --length must be from 5 to 128, not 129)
+ok   p2: generate --length (bwcui: --length needs a value)
+ok   p2: generate --length abc (bwcui: --length must be a whole number from 5 to 128, not 'abc')
+ok   p2: generate --length 4294967296 (bwcui: --length must be a whole number from 5 to 128, not '4294967296')
+ok   p2: generate --length -5 (bwcui: --length must be a whole number from 5 to 128, not '-5')
+ok   p2: generate --passphrase --words 2 (bwcui: --words must be from 3 to 20, not 2)
+ok   p2: generate --passphrase --words 21 (bwcui: --words must be from 3 to 20, not 21)
+ok   p2: generate --passphrase --words (bwcui: --words needs a value)
+ok   p2: generate --bogus 1 (bwcui: generate: unknown option --bogus (usage: bwcui generate [--length 5..128] [--passphrase [--words 3..20]]))
+ok   p2: generate --length 5
+ok   p2: generate --length 128
+ok   p2: --passphrase --words 3
+ok   p1: empty BWCUI_HOME means the default folder
+ok   p1: BWCUI_HOME is a file (bwcui: cannot use the data folder /Users/art/projects/bitwarden-cui/tmp/cli-checks/notadir: The app's data folder path is not a folder.)
+ok   R2-16: generate leaves the data folder alone
+ok   R2-16: an empty BWCUI_HTTP_TIMEOUT_MS is unset
+ok   R2-16: generate ignores the network settings
+ok   R2-16: a bad BWCUI_HTTP_TIMEOUT_MS is a sentence (bwcui: BWCUI_HTTP_TIMEOUT_MS must be a whole number of milliseconds (0: no limit), not 'abc')
+ok   p1: corrupt account.json is not 'not logged in' (bwcui: cannot read the saved account: The saved account (account.json) is damaged or unreadable; log in again.)
+ok   p1: no account (bwcui: not logged in (bwcui login <server> <email>))
+ok   m9: empty connector error has a reason (bwcui: the connector reported: the security key step was cancelled or failed without a reason)
+ok   m9: connector error passed on (bwcui: the connector reported: NotAllowedError)
+ok   p1: bad callback is a sentence (bwcui: parse-callback: The browser's answer is not a valid two-step login callback.)
+ok   M9: http:// server refused (bwcui: login failed: The server address must start with https:// (the login would otherwise travel unencrypted).)
+ok   M9: nothing reached the plain-http server
+ok   M9: a server without a scheme is refused (bwcui: login failed: The server address must start with https:// (the login would otherwise travel unencrypted).)
+ok   M5: silent server gives up (bwcui: login failed: The server did not answer for 2.0 seconds; giving up.)
+ok   M5: gave up after 2 s (limit 2 s of silence)
+ok   m2: connection refused (bwcui: login failed: Cannot reach the server: the connection was refused.)
+ok   m2: unknown host (bwcui: login failed: Cannot reach the server: its host name was not found.)
+ok   R2-12: login '' is refused (bwcui: login failed: No server address was given. For Bitwarden's cloud, use https://vault.bitwarden.com (or https://vault.bitwarden.eu).)
+ok   R2-12: login with a blank server is refused (bwcui: login failed: No server address was given. For Bitwarden's cloud, use https://vault.bitwarden.com (or https://vault.bitwarden.eu).)
+ok   p2: login --method 99 (bwcui: --method must be 0 (authenticator app), 1 (email), 2 (Duo), 3 (YubiKey OTP), 6 (Duo, organization) or 7 (WebAuthn; the token from parse-callback), not 99)
+ok   M8/p1: create <<< {"type":-1,"name":"x"} (bwcui: the item JSON on stdin: Invalid item: "type" must be 1 (login), 2 (secure note), 3 (card), 4 (identity) or 5 (SSH key).)
+ok   M8/p1: create <<< {"type":256,"name":"x"} (bwcui: the item JSON on stdin: Invalid item: "type" must be 1 (login), 2 (secure note), 3 (card), 4 (identity) or 5 (SSH key).)
+ok   M8/p1: create <<< {"type":4294967296,"name":"x"} (bwcui: the item JSON on stdin: Invalid item: "type" must be 1 (login), 2 (secure note), 3 (card), 4 (identity) or 5 (SSH key).)
+ok   M8/p1: create <<< {"type":7,"name":"x"} (bwcui: the item JSON on stdin: Invalid item: "type" must be 1 (login), 2 (secure note), 3 (card), 4 (identity) or 5 (SSH key).)
+ok   M8/p1: create <<< {"type":1,"name":"x","fields":[{"name":"a","value":"b","type (bwcui: the item JSON on stdin: Invalid item: fields[].type must be 0 (text), 1 (hidden), 2 (boolean) or 3 (linked).)
+ok   M8/p1: create <<< {"type":1,"name":"x","fields":[{"name":"a","value":"b","type (bwcui: the item JSON on stdin: Invalid item: fields[].linkedId must be null or a non-negative 32-bit number.)
+ok   M8/p1: create <<< {"type":1,"name":"x","login":{"uris":[{"uri":"https://x","ma (bwcui: the item JSON on stdin: Invalid item: login.uris[].match must be null or 0..5.)
+ok   M8/p1: create <<<  (bwcui: the item JSON on stdin: The input is not valid (empty or cut short).)
+ok   M8/p1: create <<< not json (bwcui: the item JSON on stdin: The input is not valid (not well-formed JSON).)
+ok   M8/p1: create <<< {"type":1,"name":"a","name":"b"} (bwcui: the item JSON on stdin: The input is not valid (a key appears twice).)
+ok   M8/p1: create <<< [] (bwcui: the item JSON on stdin: Invalid item: the item must be a JSON object.)
+ok   M3: SSH key created with its key material
+ok   m4: password history kept on create
+ok   M2: partial edit keeps the rest
+ok   M2: null clears just that field
+ok   R2-10: edit <<< {"login":null} (bwcui: the item JSON on stdin: Invalid item: "login": null would clear nothing; set each value to clear to null or "".)
+ok   R2-10: edit <<< {"card":{"number":"4111"}} (bwcui: the item JSON on stdin: Invalid item: "card" belongs to another type of item; this one is type 1 (Login).)
+ok   R2-10: edit <<< {"type":1,"identity":{"firstName":"x"}} (bwcui: the item JSON on stdin: Invalid item: "identity" belongs to another type of item; this one is type 1 (Login).)
+ok   R2-10: the item is unchanged
+ok   R2-14: edit {} leaves the revision alone (bwcui: edit: the JSON changes nothing; the item is left as it is)
+ok   R2-14: revisionDate 2026-11-12T10:52:08.756+00:00 matches 2026-11-12T10:52:08.756Z
+ok   R2-15: a history date that is not a date (bwcui: the item JSON on stdin: Invalid item: passwordHistory[].lastUsedDate must be an ISO-8601 date and time, such as 2026-11-12T09:30:00.000Z.)
+ok   R2-15: a history entry without a date is dated now (2026-11-12T10:52:46.286Z)
+ok   R2-11: delete --perm (a typo) (bwcui: delete: unknown option --perm (usage: bwcui delete <id> [--permanent]))
+ok   R2-11: the typo deleted nothing
+ok   R2-11: restore of an item not in the trash (bwcui: restore: item 0bc667c2-772b-4203-9417-2f6e505262fb is not in the trash)
+ok   R2-11: delete to trash
+ok   R2-11: edit of an item in the trash (bwcui: edit: item 0bc667c2-772b-4203-9417-2f6e505262fb is in the trash; restore it first)
+ok   R2-11: delete of an item already in the trash (bwcui: delete: item 0bc667c2-772b-4203-9417-2f6e505262fb is already in the trash (--permanent deletes it for good))
+ok   R2-11: delete of an unknown id (bwcui: no item 00000000-0000-4000-8000-000000000000)
+ok   R2-11: restore of an unknown id (bwcui: no item 00000000-0000-4000-8000-000000000000)
+ok   m5: stale edit refused (bwcui: edit failed: The item was changed elsewhere after this edit was started; reload it and edit again.)
+ok   m5: the other client's write survived
+ok   m5: --force overrides
+ok   M4: 40 concurrent syncs, no failure
+ok   M4: vault.json intact
+ok   M4: no temp files left
+ok   i1: dump has every bw get item key (818d5b12-02d9-4c7d-aaf8-d18111d8570c)
+ok   i1: dump has every bw get item key (b52e126f-b231-4f0b-8cee-38be07e31e31)
+ok   m7: folder-create '…' (bwcui: folder-create: The name is required.)
+ok   m7: folder-create '   …' (bwcui: folder-create: The name is required.)
+ok   m7: folder-create 'aaaaaaaaaa…' (bwcui: folder-create: The name is too long (at most 1000 bytes).)
+ok   m7: no folder created
+
+79 passed, 0 failed

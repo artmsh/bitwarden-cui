@@ -127,7 +127,11 @@ pub fn parseCallback(gpa: std.mem.Allocator, url: []const u8) !Callback {
     const wa = callback_scheme ++ "://webauthn-callback";
     const duo = callback_scheme ++ "://duo-callback";
     if (std.ascii.startsWithIgnoreCase(url, wa)) {
-        if (try queryParam(gpa, url, "error")) |e| return .{ .failed = e };
+        if (try queryParam(gpa, url, "error")) |e| {
+            if (std.mem.trim(u8, e, " \t\r\n").len > 0) return .{ .failed = e };
+            gpa.free(e);
+            return .{ .failed = try gpa.dupe(u8, "the security key step was cancelled or failed without a reason") };
+        }
         const data = (try queryParam(gpa, url, "data")) orelse return error.BadCallback;
         errdefer gpa.free(data);
         // must be the assertion JSON the connector produced

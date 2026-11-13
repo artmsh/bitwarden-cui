@@ -1,0 +1,9 @@
+# `bwcui dump` is not in the `bw get item` shape it claims to emit
+- Severity: improvement
+- Area: sync
+- Expected: `bwcui dump` (documented in `src/cli.zig:9` and the playbook as "all items, decrypted, as `bw list items` JSON" / "Item JSON in `bw get item` shape") should be consumable by tooling written for `bw` output.
+- Actual: for the same item, `bw get item` keys are `attachments,collectionIds,creationDate,favorite,fields,id,login,name,object,passwordHistory,reprompt,revisionDate,type` while `bwcui dump` emits `collectionIds,deleted,favorite,fields,folderId,id,login,name,notes,organizationId,passwordHistory,reprompt,revisionDate,type`. Missing: `object`, `creationDate`, `attachments`, and `deletedDate` (replaced by a boolean `deleted`). Inside `login`, bw has `fido2Credentials,password,passwordRevisionDate,uris,username`; dump has `passkeys,password,totp,uris,username` — no `passwordRevisionDate` and no `fido2Credentials` (only a count). For an item with an empty `sshKey` sub-object, bw reports `""` for the three fields, dump reports `null`.
+  Content itself matched the oracle: after normalising to the shared field set, all 51 live items and the trashed item compared identical (`qa/logs/cli/b10-evidence.log` section A) — the divergence is schema only.
+- Repro: `qa/scen/cli/b8-followups.sh` section E; full oracle diff in `qa/scen/cli/b10-evidence.sh` section A.
+- Evidence: `qa/logs/cli/b8-followups.log` section E; `qa/logs/cli/b10-evidence.log` section A.
+- Notes: this is why the existing suite needs a hand-written jq normaliser instead of comparing `dump` with `bw list items` directly. Adding `object`/`creationDate`/`attachments`/`deletedDate` and `login.passwordRevisionDate` would make the dump a drop-in oracle for future tests (and expose passwordRevisionDate changes that the current dump hides).

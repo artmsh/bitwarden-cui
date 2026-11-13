@@ -339,6 +339,64 @@ pub fn reprompt(app: *App, ui: x.Ui, v: *Vault) void {
     }
 }
 
+// ===================================================================== log in again
+
+/// The server ended this device's session (another device revoked it, or
+/// the master password changed there): the master password logs in again
+/// as the same account, over the vault and any open edit.
+pub const Relogin = struct {
+    open: bool = false,
+    password: [1024:0]u8 = @splat(0),
+    err: [256:0]u8 = @splat(0),
+
+    pub fn ask(self: *Relogin) void {
+        self.open = true;
+        self.err[0] = 0;
+        secure.zero(&self.password);
+    }
+
+    pub fn setError(self: *Relogin, m: []const u8) void {
+        core.store.copyZ(&self.err, m);
+    }
+
+    pub fn close(self: *Relogin) void {
+        secure.zero(&self.password);
+        self.open = false;
+        self.err[0] = 0;
+    }
+};
+
+pub fn relogin(app: *App, ui: x.Ui) void {
+    const r = &app.relogin;
+    if (!r.open) return;
+    if (!x.dialog(ui, "Your session has expired", &r.open, x.o(c.cui_dialog_opts, .{ .width = 420, .description = "The server no longer accepts this device's session. Enter your master password to log in again; nothing open is lost." }))) {
+        if (!r.open) secure.zero(&r.password);
+        return;
+    }
+    defer c.cui_dialog_end(ui);
+    const busy = app.busyWith(.relogin);
+    var submit = false;
+    if (x.input(ui, "pw", &r.password, x.o(c.cui_input_opts, .{ .label = "Master password", .password = true, .autofocus = true })) & c.CUI_SUBMITTED != 0) submit = true;
+    x.mark(ui, "relogin.password");
+    if (r.err[0] != 0) x.alert(ui, "Not logged in", &r.err, c.CUI_TONE_DANGER);
+    c.cui_dialog_footer_begin(ui);
+    if (x.hit(ui, "relogin.logout", x.button(ui, "Log out", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_GHOST, .disabled = busy })))) {
+        app.expiredToLogin();
+        c.cui_dialog_footer_end(ui);
+        return;
+    }
+    if (x.button(ui, "Log in", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .loading = busy }))) submit = true;
+    c.cui_dialog_footer_end(ui);
+    if (submit and !busy and r.password[0] != 0) {
+        var j = Job.init(.relogin);
+        j.password = j.dupe(std.mem.sliceTo(&r.password, 0));
+        if (app.submit(j)) {
+            secure.zero(&r.password);
+            r.err[0] = 0;
+        }
+    }
+}
+
 // ===================================================================== confirm
 
 pub const Confirm = struct {

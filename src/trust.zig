@@ -60,6 +60,22 @@ pub fn wasRejected() bool {
     return rejected;
 }
 
+/// A rejection seen on another thread (the HTTP client runs each request
+/// as its own task), made this thread's.
+pub const Snapshot = struct { rejected: bool = false, why: [256]u8 = undefined, len: usize = 0 };
+
+pub fn snapshot() Snapshot {
+    var s: Snapshot = .{ .rejected = rejected, .len = why_len };
+    @memcpy(s.why[0..why_len], why_buf[0..why_len]);
+    return s;
+}
+
+pub fn adopt(s: *const Snapshot) void {
+    rejected = s.rejected;
+    why_len = s.len;
+    @memcpy(why_buf[0..s.len], s.why[0..s.len]);
+}
+
 pub fn lastFailure() []const u8 {
     return why_buf[0..why_len];
 }

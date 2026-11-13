@@ -171,6 +171,9 @@ s = sub(s, ''') RequestError!Request {
 
     if (std.debug.runtime_safety) {''', ''') RequestError!Request {
     if (std.debug.runtime_safety) {''')
+# a read that was canceled (the caller's timeout) fails in the connection's
+# reader, not the body reader: there is no body error to return
+s = sub(s, '''        error.ReadFailed => return response.bodyErr().?,''', '''        error.ReadFailed => return response.bodyErr() orelse error.ReadFailed, // bitwarden-cui patch''', count=2)
 open(p, 'w').write(s)
 
 # the reviewable diff against upstream

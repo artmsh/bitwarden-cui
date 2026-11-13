@@ -397,6 +397,9 @@ typedef struct cui_text_metrics { float width, height, ascent, descent, line_hei
  * Container direction sets the paragraph base. Editing and explicit bidi formatting
  * are unsupported; the shaper implements an experimental OpenType subset. */
 CUI_API cui_text_metrics cui_measure_text(cui_ctx *ui, cui_font font, float size, const char *text, int len);
+/* Drops the text CUI keeps between frames (shaped right-to-left lines hold
+ * copies of what they shaped): for an app that wipes secrets, e.g. on lock. */
+CUI_API void cui_text_forget(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */
 /* Layout                                                                   */
@@ -790,6 +793,7 @@ typedef struct cui_dialog_opts {
     float width;               /* default 440 */
     bool no_close_button;      /* hides the x in the corner (Esc and a click outside still close it unless `persistent`) */
     bool persistent;           /* clicking outside or Esc does not close */
+    bool *dismissed;           /* with `persistent`: set true instead of closing when Esc, a click outside or the x would have closed it */
 } cui_dialog_opts;
 /* Modal dialog. Shown while *open is true; closing sets it to false. */
 CUI_API bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dialog_opts *opts);

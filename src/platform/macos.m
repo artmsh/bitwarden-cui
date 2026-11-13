@@ -41,9 +41,62 @@ static _Atomic uint32_t g_events;
 @end
 
 static BWPObserver *g_observer;
+static _Atomic bool g_unsaved;
+/* a termination signal arrived: it ends the app whatever the editor holds */
+static _Atomic bool g_signaled;
+
+void bwp_set_unsaved(bool unsaved) { atomic_store(&g_unsaved, unsaved); }
+bool bwp_unsaved(void) { return atomic_load(&g_unsaved); }
+
+static bool refuse_close(void) {
+    if (!atomic_load(&g_unsaved)) return false;
+    atomic_fetch_or(&g_events, BWP_EV_CLOSE_BLOCKED);
+    bwp_wake();
+    return true;
+}
+
+/* NSApp's delegate (CUI sets none): quit asks first. */
+@interface BWPAppDelegate : NSObject <NSApplicationDelegate>
+@end
+@implementation BWPAppDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    (void)app;
+    /* a logout or shutdown is not ours to stop */
+    NSAppleEventDescriptor *ev = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
+    NSAppleEventDescriptor *why = [ev attributeDescriptorForKeyword:kAEQuitReason];
+    if (why || atomic_load(&g_signaled)) return NSTerminateNow;
+    return refuse_close() ? NSTerminateCancel : NSTerminateNow;
+}
+@end
+
+/* Stands in front of the window's own delegate (CUI's), which gets every
+ * message except the close question while there are unsaved changes. */
+@interface BWPWindowGuard : NSObject <NSWindowDelegate>
+@property(strong) id inner;
+@end
+@implementation BWPWindowGuard
+- (BOOL)respondsToSelector:(SEL)sel { return [super respondsToSelector:sel] || [self.inner respondsToSelector:sel]; }
+- (id)forwardingTargetForSelector:(SEL)sel { return self.inner; }
+- (BOOL)windowShouldClose:(NSWindow *)w {
+    if (refuse_close()) return NO;
+    return [self.inner respondsToSelector:_cmd] ? [self.inner windowShouldClose:w] : YES;
+}
+@end
+
+static BWPAppDelegate *g_app_delegate;
+static BWPWindowGuard *g_window_guard;
 
 void bwp_init(void *nswindow) {
     g_window = (__bridge NSWindow *)nswindow;
+    if (g_window && !g_window_guard) {
+        g_window_guard = [BWPWindowGuard new];
+        g_window_guard.inner = g_window.delegate;
+        g_window.delegate = g_window_guard;
+    }
+    if (!g_app_delegate && NSApp && !NSApp.delegate) {
+        g_app_delegate = [BWPAppDelegate new];
+        NSApp.delegate = g_app_delegate;
+    }
     if (g_observer) return;
     g_observer = [BWPObserver new];
     NSNotificationCenter *ws = [[NSWorkspace sharedWorkspace] notificationCenter];
@@ -56,13 +109,18 @@ void bwp_init(void *nswindow) {
     [nc addObserver:g_observer selector:@selector(resignedKey:) name:NSApplicationDidResignActiveNotification object:nil];
     [nc addObserver:g_observer selector:@selector(willTerminate:) name:NSApplicationWillTerminateNotification object:nil];
     /* SIGTERM, SIGINT and SIGHUP take the same way out instead of killing
-     * the process with a secret still on the pasteboard. */
+     * the process with a secret still on the pasteboard. Unsaved changes do
+     * not stop them: whoever sends one wants the app gone (and would follow
+     * with SIGKILL, which leaves the secret behind). */
     static dispatch_source_t sigs[3];
     const int nums[3] = { SIGTERM, SIGINT, SIGHUP };
     for (int i = 0; i < 3; i++) {
         signal(nums[i], SIG_IGN);
         sigs[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)nums[i], 0, dispatch_get_main_queue());
-        dispatch_source_set_event_handler(sigs[i], ^{ [NSApp terminate:nil]; });
+        dispatch_source_set_event_handler(sigs[i], ^{
+            atomic_store(&g_signaled, true);
+            [NSApp terminate:nil];
+        });
         dispatch_resume(sigs[i]);
     }
 }
@@ -111,6 +169,7 @@ void bwp_set_cursor(int c) {
 /* ---------------- clipboard ---------------- */
 
 static NSInteger g_clear_change = -1;   /* changeCount our secret was written at */
+static NSInteger g_secret_change = -1;  /* the last secret we wrote, any delay */
 static char *g_paste;                   /* last bwp_clipboard_get copy */
 static size_t g_paste_len;
 
@@ -145,6 +204,7 @@ void bwp_clipboard_set(const char *utf8, size_t len, bool secret, int clear_afte
             [pb declareTypes:@[ NSPasteboardTypeString ] owner:nil];
         }
         [pb setString:s forType:NSPasteboardTypeString];
+        g_secret_change = secret ? pb.changeCount : -1;
         if (secret && clear_after_seconds > 0) {
             NSInteger change = pb.changeCount;
             g_clear_change = change;
@@ -158,6 +218,14 @@ void bwp_clipboard_forget(void) {
     if (g_paste) { wipe(g_paste, g_paste_len); free(g_paste); }
     g_paste = NULL;
     g_paste_len = 0;
+}
+
+void bwp_clipboard_lock(void) {
+    @autoreleasepool {
+        if (g_secret_change >= 0) clear_if_ours(g_secret_change);
+        g_secret_change = -1;
+    }
+    bwp_clipboard_forget();
 }
 
 const char *bwp_clipboard_get(void) {

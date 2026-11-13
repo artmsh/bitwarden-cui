@@ -1,0 +1,91 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   R3-03: 'Hello' readable in the title
+ok   R3-03: 'Hello' readable in the search
+ok   R3-03: 'Привет' readable in the title
+ok   R3-03: 'Привет' readable in the search
+ok   R3-03: 'Ελληνικά' readable in the title
+ok   R3-03: 'Ελληνικά' readable in the search
+ok   R3-03: 'Բարեւ' readable in the title
+ok   R3-03: 'Բարեւ' readable in the search
+ok   R3-03: 'עברית' readable in the title
+ok   R3-03: 'עברית' readable in the search
+ok   R3-03: 'العربية' readable in the title
+ok   R3-03: 'العربية' readable in the search
+ok   R3-03: 'ภาษาไทย' readable in the title
+ok   R3-03: 'ภาษาไทย' readable in the search
+ok   R3-03: 'हिन्दी' readable in the title
+ok   R3-03: 'हिन्दी' readable in the search
+ok   R3-03: 'ȘȚƠǄ' readable in the title
+ok   R3-03: 'ȘȚƠǄ' readable in the search
+ok   R3-03: 'Résumé' readable in the title
+ok   R3-03: 'Résumé' readable in the search
+ok   R3-03: 'Résumé' readable in the title
+ok   R3-03: 'Résumé' readable in the search
+ok   R3-03: '😀🔑' readable in the title
+ok   R3-03: '😀🔑' readable in the search
+ok   R3-03: 'abc עברית xyz' readable in the title
+ok   R3-03: 'abc עברית xyz' readable in the search
+ok   R3-03: decomposed Résumé draws like the composed one in the title
+ok   R3-03: decomposed Résumé draws like the composed one in the search
+ok   R3-04: 'șosea' finds 'r3s Șoseaua Ținutului'
+ok   R3-04: 'ȘOSEA' finds 'r3s Șoseaua Ținutului'
+ok   R3-04: 'ơn trời' finds 'r3s Ơn Trời Việt'
+ok   R3-04: 'ϊασων' finds 'r3s ΪΑΣΩΝ Ϋ'
+ok   R3-04: 'ϋ' finds 'r3s ΪΑΣΩΝ Ϋ'
+ok   R3-04: 'ǆungla' finds 'r3s Ǆungla ǅ'
+ok   R3-04: 'café' finds 'r3s Café Résumé'
+ok   R3-04: 'RÉSUMÉ' finds 'r3s Café Résumé'
+ok   R3-04: 'PÄSSW' finds 'r3s Pässwörd'
+ok   R3-05: a card stored as 'Amex' opens as American Express
+ok   R3-05: American Express chosen in the window
+ok   R3-05: and saved
+ok   R3-05: is stored as Bitwarden stores it
+ok   R3-05: the untouched Amex card keeps its value
+ok   R3-02: the editor did not decrypt the hidden password
+ok   R3-02: nor the authenticator key
+ok   R3-02: nor the hidden field
+ok   R3-02: no password generator over a hidden password
+ok   R3-02: the change saved
+ok   R3-02: username changed
+ok   R3-02: password kept
+ok   R3-02: authenticator key kept
+ok   R3-02: fields kept
+ok   R3-02: nothing pushed to password history
+FAIL R3-07: saving a purged item says so
+got:  Cipher doesn't exist
+want: This item was deleted on another device.
+FAIL R3-07: and offers to discard and reload
+got:  false
+want: true
+FAIL R3-07: which closes the editor
+got:  true
+want: false
+FAIL R3-07: and leaves nothing selected
+got:  true
+want: false
+ok   R3-07: a trashed item's save offers to reload
+FAIL R3-07: after reload it shows where it is: the trash
+got:  all
+want: trash
+FAIL R3-07: and is listed there
+got:  false
+want: true
+ok   R3-06: a save on an expired session offers to log in again
+ok   R3-06: over the vault
+ok   R3-06: the edit stays open
+ok   R3-06: the offline copy stays
+ok   R3-06: after the master password, the edit is still there
+ok   R3-06: with what was typed
+ok   R3-06: and saves
+ok   R3-06: the server has it
+ok   R3-06: a sync on an expired session offers to log in again
+ok   R3-06: Log out there leads to the login screen
+ok   R3-06: and keeps the offline copy
+ok   R3-01: a re-prompted note is not shown before the master password
+ok   R3-01: its Copy is on screen
+ok   R3-01: Copy asks for the master password
+ok   R3-01: nothing copied before it
+ok   R3-01: after it, the note is copied
+ok   R3-01: and shown
+
+70 passed, 6 failed

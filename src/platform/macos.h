@@ -25,6 +25,9 @@ void bwp_clipboard_set(const char *utf8, size_t len, bool secret, int clear_afte
  * and by bwp_clipboard_forget. */
 const char *bwp_clipboard_get(void);
 void bwp_clipboard_forget(void);
+/* On lock: a secret this app copied comes off the pasteboard now, whatever
+ * its clear delay (also "never"); anything copied since is left alone. */
+void bwp_clipboard_lock(void);
 /* Test harness only: use the named private pasteboard instead of the
  * general one (NULL: back to general), and whether the board's current
  * contents carry the concealed (password) marker. */
@@ -39,7 +42,13 @@ void bwp_set_cursor(int cui_cursor);
 /* Wake the UI loop (any thread). */
 void bwp_wake(void);
 
-enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4 };
+enum { BWP_EV_SLEEP = 1, BWP_EV_SCREEN_LOCKED = 2, BWP_EV_SESSION_RESIGNED = 4, BWP_EV_CLOSE_BLOCKED = 8 };
+/* Level-triggered, every frame: whether a form holds unsaved changes. While
+ * it does, quit (Cmd-Q, the Dock) and closing the window are refused and
+ * BWP_EV_CLOSE_BLOCKED is reported instead. Logout, power-off and signals
+ * still end the app. */
+void bwp_set_unsaved(bool unsaved);
+bool bwp_unsaved(void);
 /* Events since the last call (bit set of BWP_EV_*). */
 uint32_t bwp_take_events(void);
 /* Seconds since the last keyboard or mouse input anywhere in the session. */

@@ -1,0 +1,4 @@
+src/qa_regressions.zig:434:51: error: root source file struct 'edit' has no member named 'parseIsoMs'
+src/qa_regressions.zig:449:50: error: no field or member function named 'changesNothing' in 'edit.Draft'
+src/qa_regressions.zig:492:78: error: expected 6 argument(s), found 7
+error: 3 compilation errors

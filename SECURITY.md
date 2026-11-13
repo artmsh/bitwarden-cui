@@ -34,13 +34,19 @@ None of these is usable without the master password. There is no Touch ID or key
 
 The vault locks after the selected number of minutes (default 15) without a key press, click, scroll or typed text in the BitwardenCUI window, which is how Bitwarden's vault timeout counts. The timer uses a clock that keeps running while the Mac sleeps. The app also locks when the Mac sleeps, locks its screen or switches user; this setting defaults to on.
 
-On lock, the UI wipes everything it holds: the item editor, generator output, re-prompt and confirm dialogs, the decoded vault view, the lock-screen field, the frame buffers, and its copy of the last paste. The worker wipes the keys and the decrypted vault as soon as its current job returns.
+On lock, the UI wipes everything it holds: the item editor, generator output, re-prompt and confirm dialogs, the decoded vault view, the lock-screen field, the frame buffers, its copy of the last paste, and the text CUI keeps between frames (shaped right-to-left lines hold copies of what they shaped; `tests/memscan.sh` reveals a Hebrew password and checks it is gone after lock). A secret the app copied is cleared from the pasteboard at lock, whatever the clear delay, unless another app has copied something since. The worker wipes the keys and the decrypted vault as soon as its current job returns.
+
+An item with master-password re-prompt asks before any of its secrets is shown or copied, its notes and old passwords included. In a collection that hides passwords, the password history is hidden as well, and the editor neither decrypts the hidden values (password, authenticator key, card number and code, hidden fields) nor sends them: a save keeps them as the server has them. This is a courtesy the organization asks for, not a protection: the member holds the key.
+
+Only a refused grant (`401`, or `400` with `invalid_grant`) ends a session; another `400` (a proxy's page) is an error that keeps it. An ended session asks for the master password over the vault; nothing is deleted. "Log out" there leaves the encrypted offline copy on disk, as a lock does.
+
+Fonts the embedded ones lack are mapped read-only from `/System/Library/Fonts` at start; their parsers are CUI's (stb_truetype and its OpenType shaper), so a modified system font is parsed by them.
 
 ## Clipboard and keyboard
 
 A value copied out of the vault, or out of a password field, is marked `org.nspasteboard.ConcealedType`, which clipboard managers that honour the convention skip. The copy is cleared after the configured delay (default 30 s), but only if the pasteboard still holds it: a later copy by another app is left alone.
 
-If the app quits before the delay is up, the pending clear runs at quit. That covers Cmd-Q, the Dock, the quit Apple event at logout, and SIGTERM, SIGINT and SIGHUP. Quit goes through `-[NSApplication terminate:]`, which exits without returning to the app's own shutdown, so the clear hangs off `NSApplicationWillTerminateNotification`; the signals are routed to the same path. A crash or SIGKILL still leaves the copy on the pasteboard. `tests/quit-clipboard.sh` checks the quit path and the signals on a private named pasteboard.
+If the app quits before the delay is up, the pending clear runs at quit. That covers Cmd-Q, the Dock, the quit Apple event at logout, and SIGTERM, SIGINT and SIGHUP. Quit goes through `-[NSApplication terminate:]`, which exits without returning to the app's own shutdown, so the clear hangs off `NSApplicationWillTerminateNotification`; the signals are routed to the same path. Unsaved changes in the item editor hold back Cmd-Q and the close button but not the signals: whoever sends one wants the app gone, and the alternative, SIGKILL, would leave the copy behind. A crash or SIGKILL still leaves the copy on the pasteboard. `tests/quit-clipboard.sh` checks the quit path and the signals on a private named pasteboard.
 
 While a password field has the keyboard, and only while the BitwardenCUI window is key and the app is active, the app turns on Secure Event Input (`EnableSecureEventInput`). The app re-checks these conditions on every frame, because the mode is system-wide and must not stay on for other apps.
 
@@ -61,6 +67,8 @@ Three tests cover this:
 - **`src/trust.zig` unit tests** evaluate a captured public chain at a fixed time. The chain must be accepted for its host and rejected for another host and after it expires.
 - **`tests/tls-trust.sh`** runs real handshakes over TLS 1.3 and TLS 1.2 against local servers with untrusted certificates.
 - **`tests/trust-settings.sh`** adds a throwaway CA to the login keychain, first as a trusted root and then marked *Never Trust*, and logs in to a local server whose certificate that CA signed. The first login must reach the server and the second must be refused. Each trust-settings change asks for your password, so the script is run by hand and is not part of the automated runs. It passed on macOS 27.0.1; the *Never Trust* login was refused with macOS's reason, "User or administrator set … certificate as distrusted". With the keychain steps stubbed out, its checks also fail an always-trusting build and a run where the CA is missing from the keychain.
+
+Only `https://` server URLs are accepted; `login` refuses an `http://` URL before sending anything. Each request is abandoned after 30 seconds without response bytes, or 5 minutes in all, and an answer is limited to 256 MiB (`BWCUI_HTTP_TIMEOUT_MS` and `BWCUI_HTTP_DEADLINE_MS` for the CLI), since Zig's client has no connect or read timeout of its own. A login must name its server: an empty one is refused rather than taken to mean bitwarden.com.
 
 Zig's TLS 1.2 client offers no ECDSA cipher suites, so a server limited to TLS 1.2 with an ECDSA certificate cannot be reached.
 

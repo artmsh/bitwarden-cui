@@ -1,0 +1,63 @@
+ok   M6: both odd-name items found
+ok   M6: Edit on screen (regress:hdr
+second line	tab…)
+ok   M6: trash on screen (regress:hdr
+second line	tab…)
+ok   M6: Edit on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: trash on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: rows of an item with 3000-character values keep their buttons on screen
+ok   m1: the password was copied
+ok   m1: nothing left on the pasteboard after ⌘L
+ok   m3: ⌘N opens the editor
+ok   m3: an untouched new item is not 'unsaved'
+ok   m3: Escape closes an unchanged editor
+ok   m3: typed changes are 'unsaved' (quit is refused)
+ok   m3: Escape with changes keeps the editor open
+ok   m3: and says why
+ok   m3: a second Escape discards
+ok   M1: saved (editor closed)
+ok   M1: username changed
+ok   M1: all 18 websites kept
+ok   M1: website order kept
+ok   M1: all 26 fields kept
+ok   M1: 3000-character field value kept
+ok   M1: 1500-character password kept
+ok   M1: 7000-character notes kept
+ok   M1: nothing pushed to password history
+ok   m5: the editor stays open
+ok   m5: and says the item changed
+ok   m5: the other client's change survives
+ok   R2-13: Save on screen after the conflict
+ok   R2-13: Discard and reload offered
+ok   R2-13: reload opens the item again
+ok   R2-13: with the other client's version
+ok   R2-01: Copy on fld15
+ok   R2-01: Copy on fld16
+ok   R2-01: Copy on fld17
+ok   R2-01: Copy on fld18
+ok   R2-01: Copy on fld19
+ok   R2-02: history Copy is on screen
+ok   R2-02: history Copy asks for the master password
+ok   R2-02: nothing copied before the master password
+ok   R2-06: typed text lands in Name on three ⌘N in a row
+ok   R2-03: Esc on an open select keeps the editor
+ok   R2-03: the generator opened
+ok   R2-03: Esc closes the generator
+ok   R2-03: and only the generator
+ok   R2-03: with changes, that Esc keeps the editor
+ok   R2-03: and does not arm the discard
+ok   R2-04: Esc with changes warns
+ok   R2-04: after more typing, one Esc does not discard
+ok   R2-04: a second Esc then does
+ok   R2-07: 3000 characters pasted into the field
+ok   R2-07: saved
+ok   R2-07: the server has all 3000 (bw)
+ok   R2-07: ending in the last character
+ok   R2-09: PÄSSW finds Pässwörd
+ok   R2-09: pässw finds Pässwörd
+ok   R2-05: ⌘L locks with the editor open
+ok   R2-05: the lock noted the dropped changes
+ok   R2-05: the lock screen shows it
+ok   R2-05: the note goes after unlock
+
+59 passed, 0 failed

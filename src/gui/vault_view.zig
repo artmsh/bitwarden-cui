@@ -50,18 +50,35 @@ pub const State = struct {
     selected: Id = .{},
     sel_index: ?u32 = null,
     sel_gen: u64 = std.math.maxInt(u64),
-    /// revealed values of the selected item: FieldKind bits, custom field
-    /// bits from 32, password history from 48
+    /// revealed values of the selected item: FieldKind bits, and the
+    /// password history at `history_bit`
     reveal: u64 = 0,
+    /// revealed custom fields of the selected item, by index (any number)
+    reveal_custom: std.ArrayList(u32) = .empty,
     show_history: bool = false,
     scroll_to_selected: bool = false,
+
+    pub fn clearReveal(self: *State) void {
+        self.reveal = 0;
+        self.reveal_custom.clearRetainingCapacity();
+    }
+
+    pub fn customRevealed(self: *const State, i: u32) bool {
+        return std.mem.indexOfScalar(u32, self.reveal_custom.items, i) != null;
+    }
+
+    fn toggleCustom(self: *State, gpa: std.mem.Allocator, i: u32) void {
+        if (std.mem.indexOfScalar(u32, self.reveal_custom.items, i)) |at| {
+            _ = self.reveal_custom.swapRemove(at);
+        } else self.reveal_custom.append(gpa, i) catch {};
+    }
 
     pub fn reset(self: *State) void {
         self.built_gen = std.math.maxInt(u64);
         self.sel_gen = std.math.maxInt(u64);
         self.sel_index = null;
         self.selected = .{};
-        self.reveal = 0;
+        self.clearReveal();
         self.show_history = false;
         secure.zero(&self.search);
         secure.zero(&self.built_search);
@@ -70,13 +87,14 @@ pub const State = struct {
 
     pub fn deinit(self: *State, gpa: std.mem.Allocator) void {
         self.items.deinit(gpa);
+        self.reveal_custom.deinit(gpa);
         self.counts.folders.deinit(gpa);
         self.counts.collections.deinit(gpa);
     }
 
     pub fn select(self: *State, id: []const u8) void {
         if (!self.selected.eql(id)) {
-            self.reveal = 0;
+            self.clearReveal();
             self.show_history = false;
         }
         self.selected.set(id);
@@ -84,7 +102,7 @@ pub const State = struct {
         self.scroll_to_selected = true;
     }
 
-    fn setFilter(self: *State, f: Filter, id: []const u8) void {
+    pub fn setFilter(self: *State, f: Filter, id: []const u8) void {
         self.filter = f;
         self.filter_id.set(id);
     }
@@ -136,7 +154,7 @@ fn rebuild(app: *App, v: *Vault) void {
     const st = &app.vault;
     const q_raw = std.mem.trim(u8, std.mem.sliceTo(&st.search, 0), " \t");
     var q_buf: [256]u8 = undefined;
-    const q = std.ascii.lowerString(&q_buf, q_raw[0..@min(q_raw.len, q_buf.len)]);
+    const q = vault.foldCase(&q_buf, q_raw[0..@min(q_raw.len, q_buf.len)]);
     defer secure.zero(&q_buf);
 
     const gen = app.session.vault_gen;
@@ -172,7 +190,7 @@ fn rebuild(app: *App, v: *Vault) void {
                 st.selected = .{};
                 st.sel_index = null;
                 st.sel_gen = std.math.maxInt(u64);
-                st.reveal = 0;
+                st.clearReveal();
                 st.show_history = false;
             }
         }
@@ -246,7 +264,7 @@ fn resolveSelection(app: *App, v: *Vault) ?*Cipher {
     };
     // gone (deleted elsewhere): clear
     st.selected = .{};
-    st.reveal = 0;
+    st.clearReveal();
     return null;
 }
 
@@ -286,8 +304,9 @@ pub fn screen(app: *App, ui: x.Ui, v: *Vault) void {
 
 fn shortcuts(app: *App, ui: x.Ui, v: *Vault) void {
     const P = c.CUI_MOD_PRIMARY;
-    if (app.editor != null or app.reprompt.open or app.confirm.open) return;
+    // ⌘L locks from anywhere, an open editor or dialog included
     if (c.cui_shortcut(ui, P, c.CUI_KEY_L)) return app.lockNow();
+    if (app.editor != null or app.reprompt.open or app.confirm.open) return;
     if (c.cui_shortcut(ui, P, c.CUI_KEY_R)) app.syncNow();
     if (c.cui_shortcut(ui, P, c.CUI_KEY_N)) editor.openNew(app, v, .login);
     if (c.cui_shortcut(ui, P, c.CUI_KEY_G)) app.gen.openStandalone();
@@ -431,7 +450,8 @@ fn list(app: *App, ui: x.Ui, v: *Vault) void {
             c.cui_push_id_int(ui, @intCast(items[i]));
             const selected = st.selected.eql(cph.id);
             const trailing: ?[*:0]const u8 = if (cph.organization_id != null) "Org" else null;
-            if (c.cui_list_item_ex(ui, app.z(if (cph.plain_name.len > 0) cph.plain_name else "(no name)"), &x.o(c.cui_list_item_opts, .{
+            var nb: [256]u8 = undefined;
+            if (c.cui_list_item_ex(ui, app.z(vault.displayName(&nb, cph.plain_name)), &x.o(c.cui_list_item_opts, .{
                 .icon = typeIcon(cph.kind),
                 .subtitle = app.z(if (cph.plain_sub.len > 0) cph.plain_sub else cph.kind.label()),
                 .trailing = trailing,
@@ -465,11 +485,15 @@ fn list(app: *App, ui: x.Ui, v: *Vault) void {
 pub const Action = union(enum) {
     none,
     reveal: FieldKind,
-    reveal_custom: u8,
+    reveal_custom: u32,
     reveal_history,
     copy: FieldKind,
-    copy_custom: u8,
+    copy_custom: u32,
+    copy_history: u32,
     copy_totp,
+    copy_notes,
+    /// passing the re-prompt is what shows them
+    reveal_notes,
     edit,
     delete,
 };
@@ -491,14 +515,23 @@ fn runPending(app: *App, v: *Vault, cph: *Cipher) void {
     switch (a) {
         .none => {},
         .reveal => |k| st.reveal ^= @as(u64, 1) << @intCast(@intFromEnum(k)),
-        .reveal_custom => |i| st.reveal ^= @as(u64, 1) << @intCast(32 + @as(u32, i)),
-        .reveal_history => st.reveal ^= @as(u64, 1) << 48,
+        .reveal_custom => |i| st.toggleCustom(app.gpa, i),
+        .reveal_history => st.reveal ^= @as(u64, 1) << history_bit,
         .copy => |k| copyField(app, v, cph, k),
         .copy_custom => |i| copyCustom(app, v, cph, i),
+        .copy_history => |i| copyHistory(app, v, cph, i),
         .copy_totp => copyTotp(app, v, cph),
+        .copy_notes => if (cph.notes) |n| if (decrypt(app, v, cph, n)) |notes| if (notes.len > 0) app.copySecret(notes, "Notes"),
+        .reveal_notes => {},
         .edit => editor.openEdit(app, v, cph),
         .delete => app.confirm.ask(if (cph.deleted) .delete_forever else .delete, cph.id, if (cph.deleted) "Delete forever?" else "Move to trash?", if (cph.deleted) "The item is removed from the server. This cannot be undone." else "You can restore it from the trash."),
     }
+}
+
+/// the password history's bit in `State.reveal` (past every FieldKind)
+const history_bit = 63;
+comptime {
+    std.debug.assert(@typeInfo(FieldKind).@"enum".field_names.len < history_bit);
 }
 
 fn revealed(app: *App, bit: u6) bool {
@@ -516,7 +549,13 @@ fn copyField(app: *App, v: *Vault, cph: *const Cipher, k: FieldKind) void {
     app.copySecret(val, k.info().label);
 }
 
-fn copyCustom(app: *App, v: *Vault, cph: *const Cipher, i: u8) void {
+fn copyHistory(app: *App, v: *Vault, cph: *const Cipher, i: u32) void {
+    if (i >= cph.history.len or !cph.view_password) return;
+    const val = decrypt(app, v, cph, cph.history[i].password) orelse return;
+    app.copySecret(val, "Password");
+}
+
+fn copyCustom(app: *App, v: *Vault, cph: *const Cipher, i: u32) void {
     if (i >= cph.custom.len) return;
     const enc = cph.custom[i].value orelse return;
     const val = decrypt(app, v, cph, enc) orelse return;
@@ -526,17 +565,18 @@ fn copyCustom(app: *App, v: *Vault, cph: *const Cipher, i: u8) void {
 fn copyTotp(app: *App, v: *Vault, cph: *const Cipher) void {
     var buf: [16]u8 = undefined;
     defer secure.zero(&buf);
-    const code = totpCode(app, v, cph, &buf, null) orelse return;
+    const code = totpCode(app, v, cph, &buf, null, null) orelse return;
     app.copySecret(code, "Verification code");
 }
 
-fn totpCode(app: *App, v: *Vault, cph: *const Cipher, out: *[16]u8, left: ?*u32) ?[]u8 {
+fn totpCode(app: *App, v: *Vault, cph: *const Cipher, out: *[16]u8, left: ?*u32, period: ?*u32) ?[]u8 {
     const enc = cph.field(.totp) orelse return null;
     const seed = decrypt(app, v, cph, enc) orelse return null;
     var p = core.totp.parse(app.gpa, seed) catch return null;
     defer p.deinit(app.gpa);
     const now = core.session.unixNow();
     if (left) |l| l.* = core.totp.remaining(&p, now);
+    if (period) |pp| pp.* = p.period;
     return core.totp.code(&p, now, out);
 }
 
@@ -554,10 +594,13 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
     // header
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .pad_x = 20, .pad_y = 14, .gap = 10 }));
     c.cui_icon(ui, typeIcon(cph.kind), 22, x.secondary);
-    x.column(ui, x.o(c.cui_box, .{ .width = x.fill, .gap = 0 }));
-    x.text(ui, app.z(if (cph.plain_name.len > 0) cph.plain_name else "(no name)"), x.o(c.cui_text_opts, .{ .font = c.CUI_FONT_MEDIUM, .size = 17, .nowrap = true }));
-    x.text(ui, app.z(cph.kind.label()), x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11.5 }));
+    x.column(ui, x.o(c.cui_box, .{ .id = "detail.title", .width = x.fill, .gap = 0 }));
+    // one line, cut with an ellipsis: the action buttons keep their place
+    var nb: [1024]u8 = undefined;
+    x.text(ui, app.z(vault.displayName(&nb, cph.plain_name)), x.o(c.cui_text_opts, .{ .font = c.CUI_FONT_MEDIUM, .size = 17, .nowrap = true, .width = x.fill }));
+    x.text(ui, app.z(cph.kind.label()), x.o(c.cui_text_opts, .{ .color = x.muted, .size = 11.5, .nowrap = true, .width = x.fill }));
     x.end(ui);
+    x.markLabel(ui, "detail.title", "detail.title");
     if (cph.favorite) c.cui_icon(ui, c.CUI_ICON_STAR, 16, x.warning);
     if (cph.reprompt) {
         c.cui_icon(ui, c.CUI_ICON_LOCK, 14, x.muted);
@@ -630,14 +673,26 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
         c.cui_card_end(ui);
     }
 
-    // notes
-    if (cph.notes) |n| if (decrypt(app, v, cph, n)) |notes| if (notes.len > 0) {
+    // notes: a re-prompted item's only after the master password
+    if (cph.notes) |n| if (cph.reprompt and !app.reprompt.passed(cph.id)) {
         section(ui, "Notes");
         _ = c.cui_card_begin(ui, &x.o(c.cui_card_opts, .{ .width = x.fill, .pad = 14, .gap = 6 }));
+        x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .gap = 8 }));
+        x.text(ui, "Hidden: this item asks for your master password.", x.o(c.cui_text_opts, .{ .color = x.muted, .width = x.fill }));
+        if (x.hit(ui, "detail.show.notes", x.iconButton(ui, c.CUI_ICON_EYE, "Show notes", .{}))) requestSecret(app, cph, .reveal_notes);
+        if (x.hit(ui, "detail.copy.notes", x.iconButton(ui, c.CUI_ICON_COPY, "Copy notes", .{}))) requestSecret(app, cph, .copy_notes);
+        x.end(ui);
+        c.cui_card_end(ui);
+    } else if (decrypt(app, v, cph, n)) |notes| if (notes.len > 0) {
+        section(ui, "Notes");
+        _ = c.cui_card_begin(ui, &x.o(c.cui_card_opts, .{ .width = x.fill, .pad = 14, .gap = 6 }));
+        x.column(ui, x.o(c.cui_box, .{ .id = "notes.text", .width = x.fill }));
         x.text(ui, app.z(notes), x.o(c.cui_text_opts, .{ .width = x.fill }));
+        x.end(ui);
+        x.markLabel(ui, "detail.notes.text", "notes.text"); // the notes in clear
         x.row(ui, x.o(c.cui_box, .{ .width = x.fill }));
         c.cui_spacer(ui);
-        if (x.hit(ui, "detail.copy.notes", x.iconButton(ui, c.CUI_ICON_COPY, "Copy notes", .{}))) app.copySecret(notes, "Notes");
+        if (x.hit(ui, "detail.copy.notes", x.iconButton(ui, c.CUI_ICON_COPY, "Copy notes", .{}))) requestSecret(app, cph, .copy_notes);
         x.end(ui);
         c.cui_card_end(ui);
     };
@@ -648,7 +703,7 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
         _ = c.cui_card_begin(ui, &x.o(c.cui_card_opts, .{ .width = x.fill, .pad = 4, .gap = 0 }));
         for (cph.custom, 0..) |f, i| {
             if (i > 0) c.cui_separator(ui);
-            customRow(app, ui, v, cph, f, @intCast(@min(i, 15)));
+            customRow(app, ui, v, cph, f, @intCast(i));
         }
         c.cui_card_end(ui);
     }
@@ -675,19 +730,21 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
     // password history
     if (cph.history.len > 0) {
         if (c.cui_accordion_begin(ui, app.zf("Password history ({d})", .{cph.history.len}), &app.vault.show_history)) {
-            const show = revealed(app, 48);
+            // old passwords are secrets like the current one: the same
+            // re-prompt, and hidden where the collection hides passwords
+            const show = cph.view_password and revealed(app, history_bit);
             for (cph.history, 0..) |h, i| {
                 c.cui_push_id_int(ui, @intCast(i));
                 rowBegin(ui);
                 const val = if (show) decrypt(app, v, cph, h.password) orelse "[decryption error]" else "••••••••";
                 labelValue(app, ui, shortDate(app, h.last_used), val, true);
-                if (x.iconButton(ui, c.CUI_ICON_COPY, "Copy", .{})) {
-                    if (decrypt(app, v, cph, h.password)) |p| app.copySecret(p, "Password");
-                }
+                if (cph.view_password and x.hitf(ui, "detail.copy.history{d}", .{i}, x.iconButton(ui, c.CUI_ICON_COPY, "Copy", .{})))
+                    requestSecret(app, cph, .{ .copy_history = @intCast(i) });
                 x.end(ui);
                 c.cui_pop_id(ui);
             }
-            if (x.button(ui, if (show) "Hide" else "Show passwords", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .size = c.CUI_SIZE_SM }))) requestSecret(app, cph, .reveal_history);
+            if (cph.view_password and x.hit(ui, "detail.history.show", x.button(ui, if (show) "Hide" else "Show passwords", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .size = c.CUI_SIZE_SM }))))
+                requestSecret(app, cph, .reveal_history);
             c.cui_accordion_end(ui);
         }
     }
@@ -742,7 +799,8 @@ fn fieldRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher, k: FieldKind, enc: []c
     defer x.end(ui);
     const bit: u6 = @intCast(@intFromEnum(k));
     const show = !info.secret or revealed(app, bit);
-    const value: []const u8 = if (show) decrypt(app, v, cph, enc) orelse "[decryption error]" else "••••••••";
+    const plain: []const u8 = if (show) decrypt(app, v, cph, enc) orelse "[decryption error]" else "••••••••";
+    const value = if (k == .brand) editor.brandLabel(plain) else plain;
     const mono = info.secret or k == .number or k == .ssh_public_key or k == .ssh_fingerprint;
     labelValue(app, ui, info.label, value, mono);
     if (info.secret and can_see) {
@@ -763,13 +821,14 @@ fn totpRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher) void {
     var buf: [16]u8 = undefined;
     defer secure.zero(&buf);
     var left: u32 = 30;
+    var period: u32 = 30;
     if (cph.reprompt and !app.reprompt.passed(cph.id)) {
         labelValue(app, ui, "Verification code (TOTP)", "••• •••", true);
-    } else if (totpCode(app, v, cph, &buf, &left)) |code| {
+    } else if (totpCode(app, v, cph, &buf, &left, &period)) |code| {
         // "123456" -> "123 456"
         const shown = if (code.len == 6) app.zf("{s} {s}", .{ code[0..3], code[3..6] }) else app.z(code);
         labelValue(app, ui, "Verification code (TOTP)", std.mem.span(shown), true);
-        countdown(ui, left, 30);
+        countdown(ui, left, period);
         c.cui_request_wakeup(ui, 1.0);
     } else {
         labelValue(app, ui, "Authenticator key", "Invalid authenticator key", false);
@@ -795,7 +854,7 @@ fn paintCountdown(ui: ?*c.cui_ctx, r: c.cui_rect, user: ?*anyopaque) callconv(.c
     const rad = size / 2 - thick / 2 - 0.5;
     const tau = 2 * std.math.pi;
     c.cui_draw_arc(ui, center, rad, 0, tau, thick, x.tok(c.CUI_TOKEN_CONTROL_TRACK));
-    const frac = @as(f32, @floatFromInt(@min(d.left, d.period))) / @as(f32, @floatFromInt(d.period));
+    const frac = core.totp.ringFraction(d.left, d.period);
     const col = if (d.left <= 5) x.danger else x.tok(c.CUI_TOKEN_CONTROL_ON);
     if (frac > 0) c.cui_draw_arc(ui, center, rad, -std.math.pi / 2.0, -std.math.pi / 2.0 + tau * frac, thick, col);
     var buf: [8]u8 = undefined;
@@ -805,16 +864,15 @@ fn paintCountdown(ui: ?*c.cui_ctx, r: c.cui_rect, user: ?*anyopaque) callconv(.c
     c.cui_draw_text(ui, c.CUI_FONT_BODY, fs, .{ .x = center.x - m.width / 2, .y = center.y - m.line_height / 2 }, x.secondary, t.ptr, @intCast(t.len));
 }
 
-fn customRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher, f: vault.CustomField, i: u8) void {
-    c.cui_push_id_int(ui, 1000 + @as(c_int, i));
+fn customRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher, f: vault.CustomField, i: u32) void {
+    c.cui_push_id_int(ui, @intCast(1000 + @as(u64, i)));
     defer c.cui_pop_id(ui);
     rowBegin(ui);
     defer x.end(ui);
     const name = if (f.name) |n| decrypt(app, v, cph, n) orelse "[decryption error]" else "";
-    const bit: u6 = @intCast(32 + @as(u32, i));
     switch (f.type) {
         .hidden => {
-            const show = revealed(app, bit);
+            const show = app.vault.customRevealed(i);
             const val = if (show) (if (f.value) |e| decrypt(app, v, cph, e) orelse "[decryption error]" else "") else "••••••••";
             labelValue(app, ui, name, val, true);
             if (cph.view_password) {
@@ -834,17 +892,7 @@ fn customRow(app: *App, ui: x.Ui, v: *Vault, cph: *Cipher, f: vault.CustomField,
             x.end(ui);
         },
         .linked => {
-            const target: []const u8 = if (f.linked_id) |id| switch (id) {
-                100 => "Username",
-                101 => "Password",
-                300 => "Cardholder name",
-                301 => "Expiration month",
-                302 => "Expiration year",
-                303 => "Security code",
-                304 => "Brand",
-                305 => "Number",
-                else => "a field",
-            } else "a field";
+            const target: []const u8 = if (f.linked_id) |id| vault.linkedLabel(id) else "a field";
             labelValue(app, ui, name, std.mem.span(app.zf("Linked to {s}", .{target})), false);
         },
         else => {

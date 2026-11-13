@@ -55,6 +55,7 @@ static void cui__shape_cache_clear(cui_ctx *ui) {
     }
     ui->shape_cache_count = 0;
 }
+void cui_text_forget(cui_ctx *ui) { if (ui) cui__shape_cache_clear(ui); }
 static cui_shaped_paragraph *cui__paragraph(cui_ctx *ui, const char *text, int len, int base) {
     cui_shaped_paragraph **link = &ui->shape_cache;
     while (*link) {
@@ -383,9 +384,83 @@ typedef struct {
     float gsize;     /* em size used to rasterize */
     float adv;       /* advance (points) */
     float center_off;/* tabular centering offset */
-    int start, end;  /* byte range */
+    int start, end;  /* byte range (a cluster: a letter with its marks, an emoji sequence) */
     float track;     /* extra advance per glyph (points) */
+    bool emoji;      /* an emoji sequence, drawn as a picture (cui_draw_emoji) */
+    float base_gx, base_adv; /* the last spacing glyph: a combining mark sits over it */
 } cui__glyph_iter;
+
+/* ---- clusters: combining marks, emoji, invisible format characters ---- */
+
+#include "cui_compose_data.h"
+
+/* Nonspacing marks of the scripts drawn without shaping. */
+static bool cui__is_mark(uint32_t c) {
+    if (c < 0x300) return false;
+    return (c <= 0x36f) || (c >= 0x483 && c <= 0x489) ||
+        (c >= 0x591 && c <= 0x5bd) || c == 0x5bf || c == 0x5c1 || c == 0x5c2 || c == 0x5c4 || c == 0x5c5 || c == 0x5c7 ||
+        (c >= 0x610 && c <= 0x61a) || (c >= 0x64b && c <= 0x65f) || c == 0x670 ||
+        (c >= 0x6d6 && c <= 0x6dc) || (c >= 0x6df && c <= 0x6e4) || c == 0x6e7 || c == 0x6e8 || (c >= 0x6ea && c <= 0x6ed) ||
+        (c >= 0x900 && c <= 0x902) || c == 0x93a || c == 0x93c || (c >= 0x941 && c <= 0x948) || c == 0x94d ||
+        (c >= 0x951 && c <= 0x957) || c == 0x962 || c == 0x963 ||
+        c == 0xe31 || (c >= 0xe34 && c <= 0xe3a) || (c >= 0xe47 && c <= 0xe4e) ||
+        (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20f0) ||
+        (c >= 0xfe20 && c <= 0xfe2f);
+}
+
+/* Drawn as nothing and taking no space: joiners, marks of direction,
+ * variation selectors on their own, the BOM. */
+static bool cui__is_invisible(uint32_t c) {
+    return (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) ||
+        c == 0xfeff || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe0000 && c <= 0xe007f);
+}
+
+static uint32_t cui__compose(uint32_t a, uint32_t b) {
+    int lo = 0, hi = (int)(sizeof cui__compose_data / sizeof cui__compose_data[0]) - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        const uint32_t *r = cui__compose_data[m];
+        if (r[0] == a && r[1] == b) return r[2];
+        if (r[0] < a || (r[0] == a && r[1] < b)) lo = m + 1; else hi = m - 1;
+    }
+    return 0;
+}
+
+static uint32_t cui__peek(const char *s, int len, int pos, int *n) {
+    uint32_t cp = 0;
+    *n = pos < len ? cui__utf8_decode(s + pos, len - pos, &cp) : 0;
+    return *n ? cp : 0;
+}
+
+/* Starts an emoji sequence: pictographs, flags, or anything asking for
+ * emoji presentation (U+FE0F after it). */
+static bool cui__is_emoji_start(uint32_t c, uint32_t next) {
+    if (next == 0xfe0f) return true;
+    return (c >= 0x1f000 && c <= 0x1faff && !(c >= 0x1f3fb && c <= 0x1f3ff));
+}
+
+/* The bytes after an emoji's first code point that belong to it. */
+static int cui__emoji_tail(const char *s, int len, int pos, uint32_t first) {
+    int n;
+    uint32_t c = cui__peek(s, len, pos, &n);
+    if (first >= 0x1f1e6 && first <= 0x1f1ff) {   /* a flag: two regional indicators */
+        if (c >= 0x1f1e6 && c <= 0x1f1ff) pos += n;
+        return pos;
+    }
+    while (n) {
+        if (c == 0xfe0f || c == 0x20e3 || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f)) {
+            pos += n;
+        } else if (c == 0x200d) {
+            int n2;
+            uint32_t c2 = cui__peek(s, len, pos + n, &n2);
+            if (!n2) { pos += n; break; }
+            (void)c2;
+            pos += n + n2;
+        } else break;
+        c = cui__peek(s, len, pos, &n);
+    }
+    return pos;
+}
 
 static void cui__iter_init(cui__glyph_iter *it, cui_ctx *ui, cui_font font, float size, const char *s, int len, bool tab) {
     memset(it, 0, sizeof *it);
@@ -402,10 +477,54 @@ static bool cui__iter_next(cui__glyph_iter *it) {
     it->start = it->pos;
     it->end = it->pos + n;
     it->pos += n;
+    it->emoji = false;
+    int nn;
+    uint32_t next = cui__peek(it->s, it->len, it->pos, &nn);
+    /* an emoji sequence: one picture, about a square wide */
+    if (cui__is_emoji_start(cp, next) && cui_emoji_supported(ui, it->s + it->start, n)) {
+        it->pos = cui__emoji_tail(it->s, it->len, it->pos, cp);
+        it->end = it->pos;
+        it->cp = cp; it->gi = 0; it->gfont = it->font; it->gsize = it->size;
+        it->emoji = true;
+        it->center_off = 0;
+        it->gx = it->x;
+        it->adv = it->size * 1.2f;
+        it->base_gx = it->gx; it->base_adv = it->adv;
+        it->x += it->adv;
+        it->prev_cp = cp; it->prev_gi = 0; it->prev_font = -1;
+        return true;
+    }
     cui_font gf; int gi;
+    /* decomposed text: a letter and its marks drawn as the precomposed letter, when a font has it */
+    while (nn && cui__is_mark(next)) {
+        uint32_t comp = cui__compose(cp, next);
+        if (!comp) break;
+        cui__find_glyph(ui, it->font, comp, &gf, &gi);
+        if (gf < 0 || !gi) break;
+        cp = comp;
+        it->pos += nn;
+        it->end = it->pos;
+        next = cui__peek(it->s, it->len, it->pos, &nn);
+    }
     cui__find_glyph(ui, it->font, cp, &gf, &gi);
     if (gf < 0) return false;
     cui_font_data *fd = &ui->fonts[gf];
+    /* takes no room: format characters, and a mark (centered over the letter before it) */
+    if (cui__is_invisible(cp) || cui__is_mark(cp)) {
+        float gs = cui__glyph_size(ui, it->font, gf, it->size);
+        it->cp = cp; it->gi = cui__is_mark(cp) ? gi : 0; it->gfont = gf; it->gsize = gs;
+        it->center_off = 0;
+        it->adv = 0;
+        it->gx = it->x;
+        if (it->gi) {
+            int x0, y0, x1, y1;
+            if (stbtt_GetGlyphBox(&fd->info, gi, &x0, &y0, &x1, &y1)) {
+                float mid = (x0 + x1) * 0.5f / fd->upem * gs;
+                it->gx = it->base_gx + it->base_adv * 0.5f - mid;
+            }
+        }
+        return true;
+    }
     float gs = cui__glyph_size(ui, it->font, gf, it->size);
     /* tabular figures sit in fixed cells: no kerning against a digit, or "3:18" and "3:42" would differ in width */
     bool tab_pair = it->tabular && ((cp >= '0' && cp <= '9') || (it->prev_cp >= '0' && it->prev_cp <= '9'));
@@ -422,6 +541,7 @@ static bool cui__iter_next(cui__glyph_iter *it) {
     it->cp = cp; it->gi = gi; it->gfont = gf; it->gsize = gs;
     it->gx = it->x;
     it->adv = adv;
+    it->base_gx = it->gx + it->center_off; it->base_adv = adv - (fd->is_icon ? 0 : it->track);
     it->x += adv;
     it->prev_cp = cp; it->prev_gi = gi; it->prev_font = gf;
     return true;
@@ -509,6 +629,7 @@ int cui__text_hit(cui_ctx *ui, cui_font font, float size, const char *text, int 
     cui__glyph_iter it;
     cui__iter_init(&it, ui, font, size, text, len, false);
     while (cui__iter_next(&it)) {
+        if (it.adv <= 0) continue;   /* a mark or a format character: inside the letter's cluster */
         if (x < it.gx + it.adv * 0.5f) return it.start;
     }
     return len;
@@ -1041,6 +1162,10 @@ paint:
 }
 #endif
 
+#ifndef CUI_TEXT_SHAPING
+void cui_text_forget(cui_ctx *ui) { (void)ui; }
+#endif
+
 /* ---- drawing ---- */
 
 static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float y, cui_color color,
@@ -1067,6 +1192,12 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
     cui__iter_init(&it, ui, font, size, text, len, tabular);
     while (cui__iter_next(&it)) {
         if (it.gx + x > max_x) break;
+        if (it.emoji) {
+            float side = size * 1.1f;
+            float top = y + ((base->ascent - base->descent) * size - side) * 0.5f;
+            cui_draw_emoji(ui, text + it.start, it.end - it.start, (cui_rect){ x + it.gx + (it.adv - side) * 0.5f, top, side, side });
+            continue;
+        }
         if (it.cp == ' ' || it.cp == '\n' || it.cp == '\t' || !it.gi) continue;
         float gs_px = it.gsize * s;
         float pen = (x + it.gx + it.center_off) * s;

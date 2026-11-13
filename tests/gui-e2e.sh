@@ -21,8 +21,8 @@ eqv() { [[ $2 == $3 ]] && ok "$1" || bad "$1" "window: $2"$'\n'"bw:     $3" }
 # the server's encrypted cipher as bw last synced it
 raw() { jq -c --arg id $1 '[to_entries[] | select(.key | endswith("_ciphers_ciphers")) | .value[$id]] | first' $BITWARDENCLI_APPDATA_DIR/data.json }
 
-bw config server "$BWCUI_TEST_SERVER" >/dev/null
 bw logout >/dev/null 2>&1 || true
+bw config server "$BWCUI_TEST_SERVER" >/dev/null
 export BW_SESSION=$(bw login "$BWCUI_TEST_EMAIL" "$BWCUI_TEST_PASSWORD" --raw)
 bw sync >/dev/null
 gh=$(bw list items --search GitHub | jq -r '.[] | select(.name=="GitHub") | .id')
@@ -31,7 +31,7 @@ key_before=$(raw $gh | jq -r .key)
 created=""
 cleanup() {
   # put the GitHub fixture back, purge what the window created
-  jq -c '.' <<<"$before" | $cui edit $gh >/dev/null 2>&1 || print -- "WARN: could not restore the GitHub fixture"
+  jq -c '.' <<<"$before" | $cui edit $gh --force >/dev/null 2>&1 || print -- "WARN: could not restore the GitHub fixture"
   [[ -n $created ]] && { $cui delete $created --permanent >/dev/null 2>&1 || print -- "WARN: could not purge $created" }
   bw logout >/dev/null 2>&1 || true
 }

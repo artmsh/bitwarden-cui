@@ -1,0 +1,13 @@
+ok   Cmd-Q path (terminate:) clears the copied secret
+ok   SIGTERM control: the secret is on the board while running
+ok   SIGTERM clears the copied secret
+ok   SIGINT control: the secret is on the board while running
+ok   SIGINT clears the copied secret
+ok   lock clears the copied secret (clear after: 30s)
+ok   lock clears the copied secret (clear after: 0s)
+ok   lock leaves another app's copy alone
+ok   unsaved changes: after terminate: alive, blocked=1
+ok   unsaved changes: after close: visible=1, blocked=1
+ok   without unsaved changes Cmd-Q quits
+
+11 passed, 0 failed

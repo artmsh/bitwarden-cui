@@ -1,0 +1,23 @@
+ok   bwcui login (logged in as bwcui-pbkdf2@example.mail: 27 items, 2 folders, 1 organizations)
+ok   decrypt matches bw for all 24 items
+ok   trash matches bw (3)
+ok   totp GitHub (052386)
+ok   totp Steam (XWNG7)
+ok   bwcui-created item reads back in bw (with item key)
+ok   edit: password changed
+ok   edit: old password in history
+ok   edit: hidden field change in history
+ok   edit: hidden field updated
+ok   edit: URIs survive (checksums valid)
+ok   edit: TOTP seed preserved
+ok   edit: notes preserved
+ok   edit: favorite preserved
+ok   edit: item key unchanged (item key)
+ok   edit: passwordRevisionDate set
+ok   org item edit reads back in bw
+ok   soft delete
+ok   restore
+ok   permanent delete
+ok   wrong password rejected
+
+21 passed, 0 failed

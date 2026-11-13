@@ -42,6 +42,8 @@ pub const Session = struct {
 
     account_arena: std.heap.ArenaAllocator,
     account: ?Account = null,
+    /// account.json exists but could not be read
+    account_error: ?anyerror = null,
     env: ?api.Env = null,
 
     // unlocked state
@@ -69,7 +71,10 @@ pub const Session = struct {
             .account_arena = .init(gpa),
         };
         try store.deviceId(&s.device_id);
-        s.account = Account.load(s.account_arena.allocator(), store) catch null;
+        s.account = Account.load(s.account_arena.allocator(), store) catch |e| blk: {
+            s.account_error = e;
+            break :blk null;
+        };
         if (s.account) |a| s.env = try api.Env.fromBase(gpa, a.server);
         return s;
     }
@@ -115,6 +120,21 @@ pub const Session = struct {
         if (self.access_token) |t| secure.free(self.gpa, t);
         self.access_token = null;
         self.access_expires = 0;
+        self.http.reset();
+    }
+
+    /// Drop the keys and tokens of a session the server ended; the vault
+    /// and the account (replaced next by a new login) stay.
+    fn endTokens(self: *Session) void {
+        if (self.user_key) |*k| k.wipe();
+        self.user_key = null;
+        if (self.refresh_token) |t| secure.free(self.gpa, t);
+        self.refresh_token = null;
+        if (self.access_token) |t| secure.free(self.gpa, t);
+        self.access_token = null;
+        self.access_expires = 0;
+        if (self.env) |*e| e.deinit(self.gpa);
+        self.env = null;
         self.http.reset();
     }
 
@@ -173,7 +193,24 @@ pub const Session = struct {
 
     /// Full login with the master password (and a 2FA code on the second call).
     pub fn login(self: *Session, server: []const u8, email_in: []const u8, password: []const u8, two_factor: ?api.TwoFactorInput) !LoginOutcome {
+        return self.loginAs(server, email_in, password, two_factor, false);
+    }
+
+    /// Log in again after the server ended this device's session, as the
+    /// same account: the vault in memory and the offline copy on disk stay.
+    pub fn relogin(self: *Session, password: []const u8, two_factor: ?api.TwoFactorInput) !LoginOutcome {
+        const acct = self.account orelse return error.NoAccount;
+        var sb: [512]u8 = undefined;
+        var eb: [256]u8 = undefined;
+        if (acct.server.len > sb.len or acct.email.len > eb.len) return error.NoAccount;
+        @memcpy(sb[0..acct.server.len], acct.server);
+        @memcpy(eb[0..acct.email.len], acct.email);
+        return self.loginAs(sb[0..acct.server.len], eb[0..acct.email.len], password, two_factor, true);
+    }
+
+    fn loginAs(self: *Session, server: []const u8, email_in: []const u8, password: []const u8, two_factor: ?api.TwoFactorInput, keep: bool) !LoginOutcome {
         const gpa = self.gpa;
+        try api.requireServer(server);
         var env = try api.Env.fromBase(gpa, server);
         var env_owned = true; // until handed to self.env
         defer if (env_owned) env.deinit(gpa);
@@ -212,11 +249,15 @@ pub const Session = struct {
         var user_key = crypto.unwrapUserKey(gpa, &master_key, protected) catch return error.CannotDecryptUserKey;
         errdefer user_key.wipe();
 
-        // replace any previous state
-        self.logout();
+        // replace any previous state; logging in again as the same account
+        // keeps the vault and its offline copy
+        const subject = api.jwtSubject(gpa, tokens.access_token);
+        defer if (subject) |sub| gpa.free(sub);
+        const same = keep and self.account != null and subject != null and std.mem.eql(u8, self.account.?.user_id, subject.?);
+        if (same) self.endTokens() else self.logout();
         const aa = self.account_arena.allocator();
         const rt_enc = try crypto.encrypt(aa, &user_key, tokens.refresh_token);
-        const user_id = api.jwtSubject(aa, tokens.access_token) orelse try aa.dupe(u8, "");
+        const user_id = try aa.dupe(u8, subject orelse "");
         self.account = .{
             .server = try aa.dupe(u8, std.mem.trim(u8, server, " \t\r\n")),
             .email = try aa.dupe(u8, email),
@@ -241,6 +282,7 @@ pub const Session = struct {
     /// Ask the server to email a two-factor code.
     pub fn sendEmailCode(self: *Session, server: []const u8, email_in: []const u8, password: []const u8) !void {
         const gpa = self.gpa;
+        try api.requireServer(server);
         var env = try api.Env.fromBase(gpa, server);
         defer env.deinit(gpa);
         var email_buf: [256]u8 = undefined;
@@ -376,7 +418,7 @@ pub const Session = struct {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const key = try self.ownerKey(organization_id);
-        const body = try edit.createBody(arena.allocator(), key, d, organization_id, collection_ids, try self.userId());
+        const body = try edit.createBody(arena.allocator(), key, d, organization_id, collection_ids, try self.userId(), unixMs());
         var res = try self.call(.POST, if (organization_id != null) "/ciphers/create" else "/ciphers", body);
         defer res.deinit(self.gpa);
         if (!res.ok()) return self.httpError(&res);
@@ -396,15 +438,24 @@ pub const Session = struct {
         const path = try std.fmt.allocPrint(a, "/ciphers/{s}", .{id});
         var cur = try self.call(.GET, path, null);
         defer cur.deinit(gpa);
-        if (!cur.ok()) return self.httpError(&cur);
+        if (!cur.ok()) return if (itemGone(gpa, &cur)) error.ItemGone else self.httpError(&cur);
         const current = try std.json.parseFromSliceLeaky(std.json.Value, a, cur.body, .{});
         var key = try self.keyForRaw(current);
         defer key.wipe();
         const body = try edit.updateBody(a, gpa, &key, current, d, unixMs(), try self.userId());
         var res = try self.call(.PUT, path, body);
         defer res.deinit(gpa);
-        if (!res.ok()) return self.httpError(&res);
+        if (!res.ok()) return if (itemGone(gpa, &res)) error.ItemGone else self.httpError(&res);
         try self.sync();
+    }
+
+    /// The server no longer has the item (Bitwarden: 404; Vaultwarden: 400
+    /// "Cipher doesn't exist").
+    fn itemGone(gpa: std.mem.Allocator, res: *const api.Response) bool {
+        if (res.status == 404) return true;
+        const m = api.errorMessage(gpa, res.body, res.status);
+        defer gpa.free(m);
+        return std.mem.eql(u8, m, "Cipher doesn't exist") or std.mem.eql(u8, m, "Resource not found.");
     }
 
     /// The field key of a cipher as the server returned it.
@@ -433,7 +484,8 @@ pub const Session = struct {
         try self.sync();
     }
 
-    pub fn createFolder(self: *Session, name: []const u8) !void {
+    pub fn createFolder(self: *Session, name_in: []const u8) !void {
+        const name = try folderName(name_in);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -445,7 +497,8 @@ pub const Session = struct {
         try self.sync();
     }
 
-    pub fn renameFolder(self: *Session, id: []const u8, name: []const u8) !void {
+    pub fn renameFolder(self: *Session, id: []const u8, name_in: []const u8) !void {
+        const name = try folderName(name_in);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -465,20 +518,101 @@ pub const Session = struct {
         try self.sync();
     }
 
-    /// Last server error message, for the UI.
-    pub var last_error_buf: [512]u8 = @splat(0);
-    pub var last_error_len: usize = 0;
-
     fn httpError(self: *Session, res: *const api.Response) error{ServerError} {
-        const m = api.errorMessage(self.gpa, res.body, res.status);
-        defer self.gpa.free(m);
-        const n = @min(m.len, last_error_buf.len);
-        @memcpy(last_error_buf[0..n], m[0..n]);
-        last_error_len = n;
+        _ = api.recordRefusal(self.gpa, res) catch {};
         return error.ServerError;
     }
 
+    /// The server's message for the last refused request on this thread.
     pub fn lastError() []const u8 {
-        return last_error_buf[0..last_error_len];
+        return api.lastErrorMessage();
     }
 };
+
+
+pub const max_folder_name = 1000;
+
+/// A folder name as the clients store it: trimmed, not empty, bounded.
+pub fn folderName(name: []const u8) error{ EmptyName, NameTooLong }![]const u8 {
+    const t = std.mem.trim(u8, name, " \t\r\n");
+    if (t.len == 0) return error.EmptyName;
+    if (t.len > max_folder_name) return error.NameTooLong;
+    return t;
+}
+
+/// A sentence for any error the core or the transport returns, for the CLI
+/// and the window alike. Never a bare error name, never trailing blanks.
+/// "250 ms", "1.5 seconds", "300 seconds".
+pub fn durationText(buf: []u8, ms: u64) []const u8 {
+    if (ms < 1000) return std.fmt.bufPrint(buf, "{d} ms", .{ms}) catch "";
+    if (ms % 1000 == 0) return std.fmt.bufPrint(buf, "{d} seconds", .{ms / 1000}) catch "";
+    return std.fmt.bufPrint(buf, "{d:.1} seconds", .{@as(f64, @floatFromInt(ms)) / 1000.0}) catch "";
+}
+
+pub fn describeError(buf: []u8, e: anyerror) []const u8 {
+    const t = describe(buf, e);
+    return std.mem.trimEnd(u8, t, " ");
+}
+
+fn describe(buf: []u8, e: anyerror) []const u8 {
+    const p = struct {
+        fn f(b: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
+            return std.fmt.bufPrint(b, fmt, args) catch b[0..0];
+        }
+    }.f;
+    const server_says = api.lastErrorMessage();
+    return switch (e) {
+        error.NoServer => "No server address was given. For Bitwarden's cloud, use https://vault.bitwarden.com (or https://vault.bitwarden.eu).",
+        error.InsecureServer => "The server address must start with https:// (the login would otherwise travel unencrypted).",
+        error.Timeout => p(buf, "The server did not answer for {d:.1} seconds; giving up.", .{@as(f64, @floatFromInt(api.lastTimeoutMs())) / 1000.0}),
+        error.ItemGone => "This item was deleted on another device.",
+        error.Deadline => blk: {
+            var d: [32]u8 = undefined;
+            break :blk p(buf, "The server was still answering after {s}; giving up.", .{durationText(&d, api.lastTimeoutMs())});
+        },
+        error.ResponseTooLarge => p(buf, "The server's answer is larger than {d} MiB; giving up.", .{api.Http.default_max_response >> 20}),
+        error.ConnectionRefused => "Cannot reach the server: the connection was refused.",
+        error.UnknownHostName => "Cannot reach the server: its host name was not found.",
+        error.NetworkUnreachable, error.HostUnreachable => "Cannot reach the server: the network or the host is unreachable.",
+        error.ConnectionTimedOut => "Cannot reach the server: the connection timed out.",
+        error.ConnectionResetByPeer => "The server closed the connection.",
+        error.TlsInitializationFailed => "The secure connection (TLS) to the server failed. Servers that offer only TLS 1.2 with an ECDSA certificate are not supported.",
+        error.CertificateNotTrusted => p(buf, "Secure connection failed: {s}", .{@import("trust.zig").lastFailure()}),
+        error.Network => "Cannot reach the server (network error).",
+        error.ServerError, error.Http => if (server_says.len > 0) p(buf, "{s}", .{server_says}) else "The server refused the request.",
+        error.BadResponse, error.BadSync => "The server sent a response this client cannot read.",
+        error.WrongPassword => "Invalid master password.",
+        error.SessionExpired, error.Unauthorized => "Your session has expired. Log in again.",
+        error.UnsupportedEmail => "This email address is not supported.",
+        error.CannotDecryptUserKey, error.NoUserKey => "The account key could not be decrypted.",
+        error.MissingOrgKey => "The organization's key is not available to this account.",
+        error.NoAccount => "Not logged in.",
+        error.Locked => "The vault is locked.",
+        error.BadAccountFile => "The saved account (account.json) is damaged or unreadable; log in again.",
+        error.TypeChange => "An item's type cannot be changed.",
+        error.Conflict => "The item was changed elsewhere after this edit was started; reload it and edit again.",
+        error.BadCipher => "The server's copy of the item cannot be read.",
+        error.BadDraft => p(buf, "Invalid item: {s}.", .{edit.bad_draft_reason}),
+        error.InvalidTotp => "The item's authenticator key (TOTP) is not valid.",
+        error.EmptyName => "The name is required.",
+        error.NameTooLong => p(buf, "The name is too long (at most {d} bytes).", .{max_folder_name}),
+        error.BadCallback => "The browser's answer is not a valid two-step login callback.",
+        error.SyntaxError, error.UnexpectedEndOfInput, error.DuplicateField, error.UnexpectedToken, error.InvalidNumber, error.InvalidCharacter, error.InvalidEnumTag, error.Overflow => p(buf, "The input is not valid ({s}).", .{inputReason(e)}),
+        error.StreamTooLong => "The input is too large.",
+        error.OutOfMemory => "Out of memory.",
+        error.AccessDenied, error.PermissionDenied => "Permission denied for the app's data folder.",
+        error.NotDir => "The app's data folder path is not a folder.",
+        error.FileNotFound => "A file of the app's data folder is missing.",
+        error.BadPathName => "The app's data folder path is not valid.",
+        else => p(buf, "Unexpected error ({t}).", .{e}),
+    };
+}
+
+fn inputReason(e: anyerror) []const u8 {
+    return switch (e) {
+        error.UnexpectedEndOfInput => "empty or cut short",
+        error.DuplicateField => "a key appears twice",
+        error.Overflow => "a number is out of range",
+        else => "not well-formed JSON",
+    };
+}

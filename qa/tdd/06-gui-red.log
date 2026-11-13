@@ -1,0 +1,49 @@
+FAIL M6: two odd-name items found
+got:  3
+want: 2
+ok   M6: Edit on screen (regress:hdr
+second line	tab…)
+ok   M6: trash on screen (regress:hdr
+second line	tab…)
+ok   M6: Edit on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: trash on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: Edit on screen (regress:hdr Looooooooooooooooo…)
+ok   M6: trash on screen (regress:hdr Looooooooooooooooo…)
+FAIL M6: rows of an item with 3000-character values keep their buttons on screen
+got:  false
+want: true
+FAIL m1: the password was copied
+got:  false
+want: true
+ok   m1: nothing left on the pasteboard after ⌘L
+ok   m3: ⌘N opens the editor
+ok   m3: an untouched new item is not 'unsaved'
+FAIL m3: Escape closes an unchanged editor
+got:  false
+want: true
+FAIL m3: typed changes are 'unsaved' (quit is refused)
+got:  null
+want: true
+ok   m3: Escape with changes keeps the editor open
+FAIL m3: no unsaved-changes message
+FAIL m3: a second Escape discards
+got:  false
+want: true
+ok   M1: saved (editor closed)
+FAIL M1: username changed
+got:  overcap-user
+want: overcap-user-2
+ok   M1: all 18 websites kept
+ok   M1: website order kept
+ok   M1: all 26 fields kept
+ok   M1: 3000-character field value kept
+ok   M1: 1500-character password kept
+ok   M1: 7000-character notes kept
+ok   M1: nothing pushed to password history
+FAIL m5: the editor stays open
+got:  false
+want: true
+FAIL m5: no conflict message
+ok   m5: the other client's change survives
+
+19 passed, 10 failed

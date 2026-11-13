@@ -1,0 +1,7 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   TLS 1.3, self-signed ECDSA: rejected with macOS's reason (bwcui: login failed: Secure connection failed: “localhost” certificate is not trusted)
+ok   TLS 1.3, self-signed ECDSA, login window: Secure connection failed: “localhost” certificate is not trusted
+ok   TLS 1.2, self-signed RSA: rejected with macOS's reason (bwcui: login failed: Secure connection failed: “localhost” certificate is not trusted)
+ok   TLS 1.2, self-signed RSA, login window: Secure connection failed: “localhost” certificate is not trusted
+
+4 passed, 0 failed

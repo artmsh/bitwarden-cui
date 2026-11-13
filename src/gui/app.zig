@@ -57,9 +57,13 @@ pub const App = struct {
     settings_ui: dialogs.SettingsUi = .{},
     folders_ui: dialogs.Folders = .{},
     reprompt: dialogs.Reprompt = .{},
+    relogin: dialogs.Relogin = .{},
     confirm: dialogs.Confirm = .{},
 
     want_sync: bool = false,
+    /// after the next sync, open this item in the editor again ("Discard
+    /// and reload" after an edit conflict)
+    reopen: vault_view.Id = .{},
     last_sync_ms: i64 = 0,
     /// auto-lock: boot-clock time of the last activity in the window, and
     /// CUI's input counter as last seen
@@ -68,6 +72,8 @@ pub const App = struct {
     bench_submit: bool = false,
     input_serial: c_ulong = 0,
     cjk_loaded: bool = false,
+    /// frames left that drop CUI's cached text (after a lock or logout)
+    forget_text: u8 = 0,
     /// a dialog was open last frame (a dialog opening takes the toast down)
     modal_open: bool = false,
 
@@ -148,6 +154,10 @@ pub const App = struct {
         self.ui = ui;
         self.resetFrameMem();
         if (!self.platform_ready) self.setupPlatform(ui);
+        if (self.forget_text > 0) {
+            c.cui_text_forget(ui);
+            self.forget_text -= 1;
+        }
 
         self.handleSystemEvents();
         self.handleResult();
@@ -166,6 +176,7 @@ pub const App = struct {
                     vault_view.screen(self, ui, v);
                     if (self.editor) |e| editor_mod.dialog(self, ui, v, e);
                     dialogs.reprompt(self, ui, v);
+                    dialogs.relogin(self, ui);
                     dialogs.confirm(self, ui, v);
                     dialogs.folders(self, ui, v);
                 } else {
@@ -177,10 +188,13 @@ pub const App = struct {
         dialogs.generator(self, ui);
         dialogs.settings(self, ui);
 
-        const modal = self.editor != null or self.reprompt.open or self.confirm.open or self.folders_ui.open or
+        const modal = self.editor != null or self.reprompt.open or self.relogin.open or self.confirm.open or self.folders_ui.open or
             self.gen.open or self.settings_ui.open;
         if (modal and !self.modal_open) x.dismissToast(ui);
         self.modal_open = modal;
+
+        // quit and window close wait while the item window has unsaved changes
+        c.bwp_set_unsaved(if (self.editor) |e| e.dirty() else false);
 
         // Secure Event Input follows the focused field, every frame (a field
         // that disappears while focused sends no blur)
@@ -197,6 +211,7 @@ pub const App = struct {
             .draw_emoji = drawEmoji,
         });
         c.cui_set_platform(ui, &pi);
+        loadScriptFonts(ui);
         c.bwp_init(c.cui_app_native_window(null));
         self.applyTheme();
     }
@@ -271,6 +286,13 @@ pub const App = struct {
 
     fn handleResult(self: *App) void {
         var r = self.worker.take() orelse return;
+        // the server ended the session (revoked, password changed elsewhere):
+        // log in again over the vault; an open edit waits for it
+        if (r.session_expired and self.screen == .vault and r.kind != .relogin) {
+            self.relogin.ask();
+            if (self.editor) |e| e.setError("Your session has expired. Log in again, then save.");
+            return;
+        }
         switch (r.kind) {
             .login => {
                 if (r.ok) {
@@ -288,21 +310,37 @@ pub const App = struct {
             },
             .unlock => {
                 if (r.ok) {
+                    if (self.lock.discarded_draft) x.toast(self.ui, "Unsaved changes were discarded", "The vault locked while an item had unsaved changes.", c.CUI_TONE_WARNING);
+                    self.lock.discarded_draft = false;
                     self.lock.clear();
                     self.markActive();
                     self.screen = .vault;
                     self.vault.reset();
                     self.want_sync = true;
+                } else if (r.wrong_password) {
+                    // the offline copy opens with the password it was saved under
+                    self.lock.setError("Invalid master password. If you changed it on another device, the previous one still opens this offline copy; Log out and log in to use the new one.");
                 } else {
                     self.lock.setError(r.message());
                 }
             },
             .verify => self.reprompt.result(self, r.ok, r.message()),
+            .relogin => {
+                if (r.ok) {
+                    self.relogin.close();
+                    self.last_sync_ms = core.session.unixMs();
+                    if (self.editor) |e| e.err[0] = 0;
+                    x.toast(self.ui, "Logged in again", null, c.CUI_TONE_SUCCESS);
+                } else if (r.challenge) |ch| {
+                    var chv = ch;
+                    chv.deinit(self.gpa);
+                    self.relogin.setError("This account uses two-step login: choose Log out, then log in again.");
+                } else self.relogin.setError(if (r.message().len > 0) r.message() else "Could not log in again.");
+            },
             .sync => {
                 if (r.ok) {
                     self.last_sync_ms = core.session.unixMs();
-                } else if (r.session_expired) {
-                    self.logout("Your session has expired. Log in again.");
+                    self.reopenEditor();
                 } else {
                     x.toast(self.ui, "Sync failed", self.z(r.message()), c.CUI_TONE_DANGER);
                 }
@@ -320,7 +358,10 @@ pub const App = struct {
                     self.closeEditor();
                     x.toast(self.ui, "Item saved", null, c.CUI_TONE_SUCCESS);
                     self.last_sync_ms = core.session.unixMs();
-                } else if (self.editor) |e| e.setError(r.message());
+                } else if (self.editor) |e| {
+                    e.setError(r.message());
+                    e.conflict = r.conflict;
+                }
             },
             .delete, .restore => {
                 if (r.ok) {
@@ -360,9 +401,13 @@ pub const App = struct {
     /// worker wipes the keys and the vault as soon as its job returns.
     pub fn lockNow(self: *App) void {
         if (self.screen != .vault) return;
+        const draft = if (self.editor) |e| e.dirty() else false;
         self.wipeUiSecrets();
+        self.lock.discarded_draft = draft;
+        self.reopen = .{};
         self.worker.requestLock();
         self.screen = .locked;
+        self.lock.epoch +%= 1;
         // the UI thread decrypted for display (TOTP, revealed fields)
         secure.scrubStack(256 * 1024);
         self.want_sync = false;
@@ -374,12 +419,27 @@ pub const App = struct {
         self.worker.requestLogout();
         self.screen = .login;
         self.want_sync = false;
+        self.reopen = .{};
         @memset(&self.email, 0);
         if (message) |m| self.login.setError(m);
     }
 
+    /// Leave a session the server ended for the login screen. Unlike
+    /// logout, the account and its offline copy stay on disk: until the
+    /// next login, the vault still unlocks offline.
+    pub fn expiredToLogin(self: *App) void {
+        self.wipeUiSecrets();
+        self.worker.requestLock();
+        self.screen = .login;
+        self.want_sync = false;
+        self.reopen = .{};
+        self.login.initFrom(&self.settings);
+        self.login.setError("Your session has expired. Log in again.");
+    }
+
     fn wipeUiSecrets(self: *App) void {
         self.closeEditor();
+        self.relogin.close();
         self.gen.wipe();
         self.reprompt.close();
         self.confirm.close();
@@ -388,7 +448,49 @@ pub const App = struct {
         secure.zero(self.frame_mem); // also what CUI may still point at: the
         // next frame rebuilds every string from scratch
         self.frame_fba.reset();
-        c.bwp_clipboard_forget();
+        c.bwp_clipboard_lock();
+        // CUI's shaped right-to-left lines keep copies of their text: now,
+        // and after the frames that may still paint the old screen
+        c.cui_text_forget(self.ui);
+        self.forget_text = 2;
+    }
+
+    /// Drop the editor's changes, sync, and open the item again as the
+    /// server has it now.
+    pub fn reloadEditor(self: *App, id: []const u8) void {
+        self.reopen.set(id);
+        self.closeEditor();
+        self.syncNow();
+    }
+
+    fn reopenEditor(self: *App) void {
+        if (self.reopen.len == 0) return;
+        defer self.reopen = .{};
+        self.guard.lockUncancelable(self.io);
+        defer self.guard.unlock(self.io);
+        const v = if (self.session.vault) |*v| v else return;
+        for (v.ciphers) |*cph| if (cph.id.len > 0 and self.reopen.eql(cph.id)) {
+            if (cph.deleted) {
+                // moved to the trash elsewhere: show it there, not in a view that leaves it out
+                self.vault.setFilter(.trash, "");
+                self.vault.select(cph.id);
+                x.toast(self.ui, "This item is in the trash", "It was deleted on another device. Restore it to edit it.", c.CUI_TONE_WARNING);
+                return;
+            }
+            self.vault.select(cph.id);
+            editor_mod.openEdit(self, v, cph);
+            return;
+        };
+        // purged elsewhere: nothing to show
+        self.vault.select("");
+    }
+
+    /// The length of the text on the pasteboard (0 when none).
+    pub fn clipboardLen(self: *App) usize {
+        _ = self;
+        const p = c.bwp_clipboard_get();
+        if (p == null) return 0;
+        return std.mem.len(p);
     }
 
     pub fn closeEditor(self: *App) void {
@@ -400,7 +502,11 @@ pub const App = struct {
 
     fn handleSystemEvents(self: *App) void {
         const ev = c.bwp_take_events();
-        if (ev != 0 and self.settings.lock_on_sleep) self.lockNow();
+        if (ev & c.BWP_EV_CLOSE_BLOCKED != 0) if (self.editor) |e| {
+            e.setError("You have unsaved changes. Save them, or press Esc twice to discard them, before closing.");
+        };
+        const sleepish: u32 = c.BWP_EV_SLEEP | c.BWP_EV_SCREEN_LOCKED | c.BWP_EV_SESSION_RESIGNED;
+        if (ev & sleepish != 0 and self.settings.lock_on_sleep) self.lockNow();
     }
 
     /// A clock that keeps counting while the Mac sleeps.
@@ -429,6 +535,36 @@ pub const App = struct {
             return;
         }
         c.cui_request_wakeup(ui, @floatFromInt(@divFloor(limit_ms - quiet, 1000) + 1));
+    }
+
+    /// Glyphs the embedded fonts (Latin only) lack, from system fonts, mapped
+    /// rather than read: pages load as glyphs are drawn. Static fonts only:
+    /// the SF fonts are variable, and their default instance is Ultralight.
+    fn loadScriptFonts(ui: x.Ui) void {
+        const S = struct {
+            fn load(u: x.Ui, path: [*:0]const u8) c.cui_font {
+                const f = c.bwp_map_font(path);
+                if (f.data == null) return -1;
+                return c.cui_font_load_memory(u, f.data, f.size, false);
+            }
+            fn fallback(u: x.Ui, role: c.cui_font, id: c.cui_font) void {
+                if (id >= 0) c.cui_font_add_fallback(u, role, id);
+            }
+        };
+        // Latin Extended, Greek, Cyrillic, Hebrew, Arabic: first for each role
+        const arial = S.load(ui, "/System/Library/Fonts/Supplemental/Arial.ttf");
+        const menlo = S.load(ui, "/System/Library/Fonts/Menlo.ttc");
+        S.fallback(ui, c.CUI_FONT_BODY, arial);
+        // (Arial Bold is heavier than the embedded medium weight; regular is closer)
+        S.fallback(ui, c.CUI_FONT_MEDIUM, arial);
+        S.fallback(ui, c.CUI_FONT_DISPLAY, arial);
+        S.fallback(ui, c.CUI_FONT_MONO, menlo);
+        S.fallback(ui, c.CUI_FONT_MONO, arial);
+        // other scripts: found by the search through every loaded font, in this order
+        _ = S.load(ui, "/System/Library/Fonts/Supplemental/Mshtakan.ttc"); // Armenian
+        _ = S.load(ui, "/System/Library/Fonts/Supplemental/Tahoma.ttf"); // Thai
+        _ = S.load(ui, "/System/Library/Fonts/Kohinoor.ttc"); // Devanagari
+        _ = S.load(ui, "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"); // the rest
     }
 
     /// Glyphs the embedded fonts lack: CJK from a system font, mapped (not

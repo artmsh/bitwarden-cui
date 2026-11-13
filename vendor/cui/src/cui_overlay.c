@@ -555,7 +555,7 @@ typedef struct { cui_spring t; uint64_t opened; bool was_open; int z; } cui__mod
 
 
 static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *open, const char *description, float width,
-                             bool persistent, bool close_button, int kind, cui_side side) {
+                             bool persistent, bool close_button, int kind, cui_side side, bool *dismissed) {
     cui__modal_state *st = cui_state(ui, id, sizeof *st);
     bool is_open = open && *open;
     if (is_open && !st->was_open) { st->opened = ui->frame; st->z = 1000 + ++ui->layer_seq; }
@@ -577,6 +577,11 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         /* while a text field has focus, the first Esc leaves the field */
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE) && !ui->edit_prev) { *open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
         if (ui->mreleased[0] && ui->hot == scrim_id && ui->active == scrim_id) *open = false;
+    }
+    /* a persistent dialog that asks: the caller decides whether a dismissal closes it */
+    if (is_open && persistent && dismissed && topmost) {
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) { *dismissed = true; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
+        if (ui->mreleased[0] && ui->hot == scrim_id && ui->active == scrim_id) *dismissed = true;
     }
     if (is_open && (!ui->modal_layer || z > ui->modal_z)) {
         ui->modal_layer = id;
@@ -654,7 +659,9 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         memset(&bo, 0, sizeof bo);
         bo.size = CUI_SIZE_SM;
         bo.tooltip = "Close";
-        if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) *open = false;
+        if (cui_icon_button_ex(ui, CUI_ICON_X, &bo) && open) {
+            if (persistent && dismissed) *dismissed = true; else *open = false;
+        }
         ui->nodes[ui->last_node].ty = -4;
         ui->nodes[ui->last_node].tx = 6;
     }
@@ -687,7 +694,7 @@ bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dial
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0xD1A106u;
-    return cui__modal_begin(ui, id, title, open, o->description, o->width > 0 ? o->width : 440, o->persistent, !o->no_close_button, 0, CUI_SIDE_RIGHT);
+    return cui__modal_begin(ui, id, title, open, o->description, o->width > 0 ? o->width : 440, o->persistent, !o->no_close_button, 0, CUI_SIDE_RIGHT, o->dismissed);
 }
 
 void cui_dialog_end(cui_ctx *ui) { cui__modal_end(ui, 0); }
@@ -707,7 +714,7 @@ bool cui_sheet_begin(cui_ctx *ui, const char *title, bool *open, const cui_sheet
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     cui_id id = cui_make_id(ui, title) ^ 0x5EE7u;
-    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side);
+    return cui__modal_begin(ui, id, title, open, o->description, o->size > 0 ? o->size : 400, false, true, 1, o->side, NULL);
 }
 
 void cui_sheet_end(cui_ctx *ui) { cui__modal_end(ui, 1); }

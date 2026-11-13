@@ -1,0 +1,3 @@
+src/qa_regressions.zig:671:55: error: root source file struct 'vault' has no member named 'linkedLabel'
+src/qa_regressions.zig:681:51: error: root source file struct 'session' has no member named 'durationText'
+error: 2 compilation errors

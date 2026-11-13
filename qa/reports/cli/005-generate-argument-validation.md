@@ -1,0 +1,14 @@
+# `generate` accepts nonsense options silently and leaks raw Zig errors for unparsable ones
+- Severity: polish
+- Area: generator
+- Expected: `--length`/`--words`/`--method` are validated with a `bwcui:` message and exit 1; missing option values are an error; the documented clamps (`--length` minimum 5, passphrase 3..20 words) are explained.
+- Actual:
+  - `generate --length 0` prints a 5-character password (silent clamp to the minimum) and exit 0.
+  - `generate --length` (value missing) is ignored and the default 20-char password is printed, exit 0.
+  - `generate --words 2` / `--words 25` silently clamp to 3 / 20 words; `--words` with no value is ignored.
+  - `generate --bogus 1` is ignored, exit 0.
+  - `generate --length 4294967296` prints `error: Overflow`; `--length abc` / `--words abc` print `error: InvalidCharacter` (Zig error names, no usage line).
+  - `bwcui login ... --method 99 --code 123456` casts the provider number with `@enumFromInt` without validation (`src/cli.zig:95, 101`) and sends `twoFactorProvider=99` to the server instead of rejecting the argument; the login then fails with the server's "Username or password is incorrect" (because the server ignores the bad provider).
+- Repro: see `qa/scen/cli/b3-validation.sh` (`generate-*`, `login-bad-method` cases).
+- Evidence: `qa/logs/cli/b3-validation.log`.
+- Notes: no security impact; the zero-length case is surprising (a caller asking for a 1-char password silently gets 5 chars, which is defensible, but printing `error:` for a valid `--length 0` and silence for a missing value is inconsistent). The `--method` cast could be validated against `core.api.TwoFactorProvider.supported()`.

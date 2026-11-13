@@ -1,0 +1,36 @@
+ok   alternate: first frame into A (0 rows differ)
+ok   alternate: first frame into B (0 rows differ)
+ok   alternate: changed frame into A (0 rows differ)
+ok   alternate: changed frame into B (0 rows differ)
+ok   alternate: changed frame into A (0 rows differ)
+ok   alternate: changed frame into B (0 rows differ)
+ok   texture: A after the texture changed (0 rows differ)
+ok   texture: B, which missed the change (0 rows differ)
+ok   forget: A up to date (0 rows differ)
+ok   forget: A after reallocation (0 rows differ)
+ok   reshape: B up to date (0 rows differ)
+ok   reshape: A narrower, texture changed (0 rows differ)
+ok   reshape: B, which missed the change (0 rows differ)
+ok   reshape: A back at full size (0 rows differ)
+sw_targets: ok
+test
++- run test 57 pass, 1 fail (58 total)
+error: 'qa_regressions.test.R3-06: only a refused grant ends the session, not any 400' failed:
+       /Users/art/projects/bitwarden-cui/src/api.zig:611:49: 0x104a70ae7 in refresh (test)
+           if (res.status == 400 or res.status == 401) return error.Unauthorized;
+                                                       ^
+       /Users/art/projects/bitwarden-cui/src/qa_regressions.zig:655:13: 0x104a7125f in refreshAgainst (test)
+           var t = try api.refresh(&http, &env, "refresh-token");
+                   ^
+       /opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/testing.zig:584:14: 0x104a6eaa7 in expect (test)
+           if (!ok) return error.TestUnexpectedResult;
+                    ^
+       /Users/art/projects/bitwarden-cui/src/qa_regressions.zig:664:5: 0x104a6ecd3 in test.R3-06: only a refused grant ends the session, not any 400 (test)
+           try testing.expect(proxy != error.Unauthorized);
+           ^
+failed command: /Users/art/.cache/zig-local/o/832c4df2f0f823866b11b0896e69e34f/test --cache-dir=/Users/art/.cache/zig-local --seed=0x62bdc9a5 --listen=-
+
+Build Summary: 5/7 steps succeeded (1 failed); 57/58 tests passed (1 failed)
+test transitive failure
++- run test 57 pass, 1 fail (58 total)
+

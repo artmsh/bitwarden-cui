@@ -37,7 +37,7 @@ Two measures were taken:
 
 | Build | Value |
 |---|---|
-| BitwardenCUI | 1.8 MB (`du -sh` of the `.app`) |
+| BitwardenCUI | 2.0 MB (`du -sh` of the `.app`; 1.8 MB before right-to-left shaping and the composition table) |
 | Bitwarden.app | 1.0 GB |
 
 ### Login screen, first start
@@ -73,6 +73,10 @@ Bitwarden.app's memory, by process:
 | Renderer | 246 MB |
 | Main | 111 MB |
 | Helpers | 50 and 8 MB |
+
+### System fonts
+
+Since the system fonts for other scripts were added (mapped from `/System/Library/Fonts` at start), the ReleaseSafe build's login screen measured 44 MB with two IOSurface buffers and 56–57 MB in three runs with three (36 MB of them). Without the buffers that is about 20 MB, against about 22.5 MB in the login-screen runs above. The fonts' pages are clean and file-backed (11 MB resident in "mapped file"), so `footprint` does not count them, and macOS can drop them under memory pressure. The unlocked figures above predate the change and were not measured again.
 
 BitwardenCUI's idle CPU includes the blinking caret in the search field, which has the keyboard after unlock.
 

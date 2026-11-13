@@ -38,8 +38,10 @@ pub const Store = struct {
             zbuf[path.len] = 0;
             _ = std.c.chmod(zbuf[0..path.len :0], 0o700);
         }
-        const dir = try cwd.openDir(io, path, .{});
-        return .{ .io = io, .dir = dir, .path = path, .gpa = gpa };
+        const dir = try cwd.openDir(io, path, .{ .iterate = true });
+        var self: Store = .{ .io = io, .dir = dir, .path = path, .gpa = gpa };
+        self.sweepTemps();
+        return self;
     }
 
     pub fn close(self: *Store) void {
@@ -47,12 +49,32 @@ pub const Store = struct {
         self.gpa.free(self.path);
     }
 
-    /// Atomic write (temp file + rename), mode 0600.
+    /// Atomic write, mode 0600: a temp file of its own (another process or
+    /// thread may write the same file at the same time: the app and the CLI
+    /// share a home), then a rename over the target. The last rename wins;
+    /// the file is always one writer's complete data.
     pub fn write(self: *Store, name: []const u8, data: []const u8) !void {
-        var tmp_buf: [64]u8 = undefined;
-        const tmp = try std.fmt.bufPrint(&tmp_buf, ".{s}.tmp", .{name});
-        try self.dir.writeFile(self.io, .{ .sub_path = tmp, .data = data, .flags = .{ .permissions = .fromMode(0o600) } });
-        try self.dir.rename(tmp, self.dir, name, self.io);
+        var rnd: [8]u8 = undefined;
+        crypto.randomBytes(&rnd);
+        var tmp_buf: [128]u8 = undefined;
+        const tmp = try std.fmt.bufPrint(&tmp_buf, ".{s}.{x}.tmp", .{ name, rnd });
+        try self.dir.writeFile(self.io, .{ .sub_path = tmp, .data = data, .flags = .{ .permissions = .fromMode(0o600), .exclusive = true } });
+        self.dir.rename(tmp, self.dir, name, self.io) catch |e| {
+            self.dir.deleteFile(self.io, tmp) catch {};
+            return e;
+        };
+    }
+
+    /// Temp files a killed process left behind (older than a minute, so a
+    /// write in progress elsewhere is left alone).
+    fn sweepTemps(self: *Store) void {
+        var it = self.dir.iterate();
+        const now = std.Io.Clock.real.now(self.io).toSeconds();
+        while (it.next(self.io) catch null) |e| {
+            if (e.kind != .file or e.name.len == 0 or e.name[0] != '.' or !std.mem.endsWith(u8, e.name, ".tmp")) continue;
+            const st = self.dir.statFile(self.io, e.name, .{}) catch continue;
+            if (now - st.mtime.toSeconds() > 60) self.dir.deleteFile(self.io, e.name) catch {};
+        }
     }
 
     /// Read a file; null if it does not exist.
@@ -139,10 +161,11 @@ pub const Account = struct {
     }
 
     pub fn load(arena: std.mem.Allocator, store: *Store) !?Account {
-        const data = (try store.read(arena, "account.json")) orelse return null;
-        const p = try std.json.parseFromSliceLeaky(std.json.Value, arena, data, .{});
+        const data = (store.read(arena, "account.json") catch return error.BadAccountFile) orelse return null;
+        const p = std.json.parseFromSliceLeaky(std.json.Value, arena, data, .{}) catch return error.BadAccountFile;
+        if (p != .object) return error.BadAccountFile;
         const k = jsonx.object(p, "kdf") orelse return error.BadAccountFile;
-        const kdf = try crypto.Kdf.fromServer(jsonx.int(k, "type") orelse 0, jsonx.int(k, "iterations"), jsonx.int(k, "memory"), jsonx.int(k, "parallelism"));
+        const kdf = crypto.Kdf.fromServer(jsonx.int(k, "type") orelse 0, jsonx.int(k, "iterations"), jsonx.int(k, "memory"), jsonx.int(k, "parallelism")) catch return error.BadAccountFile;
         return .{
             .server = jsonx.str(p, "server") orelse return error.BadAccountFile,
             .email = jsonx.str(p, "email") orelse return error.BadAccountFile,

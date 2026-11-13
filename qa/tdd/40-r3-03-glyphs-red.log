@@ -1,0 +1,54 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+ok   R3-03: 'Hello' readable in the title
+ok   R3-03: 'Hello' readable in the search
+FAIL R3-03: 'Привет' readable in the title
+{"extent":93.5,"cover":0.5721924901008606,"gap":8.5,"sum":619896} (chars 6)
+FAIL R3-03: 'Привет' readable in the search
+{"extent":76.5,"cover":0.5686274766921997,"gap":6.5,"sum":403154} (chars 6)
+ok   R3-03: 'Ελληνικά' readable in the title
+FAIL R3-03: 'Ελληνικά' readable in the search
+{"extent":97,"cover":0.5360824465751648,"gap":11,"sum":430001} (chars 8)
+FAIL R3-03: 'Բարեւ' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 5)
+FAIL R3-03: 'Բարեւ' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 5)
+FAIL R3-03: 'עברית' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 5)
+FAIL R3-03: 'עברית' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 5)
+FAIL R3-03: 'العربية' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 7)
+FAIL R3-03: 'العربية' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 7)
+FAIL R3-03: 'ภาษาไทย' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 7)
+FAIL R3-03: 'ภาษาไทย' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 7)
+FAIL R3-03: 'हिन्दी' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 5)
+FAIL R3-03: 'हिन्दी' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 5)
+FAIL R3-03: 'ȘȚƠǄ' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 4)
+FAIL R3-03: 'ȘȚƠǄ' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 4)
+ok   R3-03: 'Résumé' readable in the title
+ok   R3-03: 'Résumé' readable in the search
+FAIL R3-03: 'Résumé' readable in the title
+{"extent":73.5,"cover":0.7551020383834839,"gap":12,"sum":833277} (chars 6)
+FAIL R3-03: 'Résumé' readable in the search
+{"extent":66.5,"cover":0.6541353464126587,"gap":9.5,"sum":463820} (chars 6)
+FAIL R3-03: '😀🔑' readable in the title
+{"extent":0,"cover":0,"gap":0,"sum":0} (chars 2)
+FAIL R3-03: '😀🔑' readable in the search
+{"extent":1.5,"cover":1,"gap":0,"sum":39272} (chars 2)
+FAIL R3-03: 'abc עברית xyz' readable in the title
+{"extent":119.5,"cover":0.42677825689315796,"gap":64,"sum":711999} (chars 11)
+FAIL R3-03: 'abc עברית xyz' readable in the search
+{"extent":94.5,"cover":0.41798943281173706,"gap":50.5,"sum":398252} (chars 11)
+FAIL R3-03: decomposed Résumé draws like the composed one in the title
+[{"extent":62.5,"cover":0.8880000114440918,"gap":2,"sum":857667},{"extent":73.5,"cover":0.7551020383834839,"gap":12,"sum":833277}]
+FAIL R3-03: decomposed Résumé draws like the composed one in the search
+[{"extent":49.5,"cover":0.8787878751754761,"gap":1.5,"sum":476489},{"extent":66.5,"cover":0.6541353464126587,"gap":9.5,"sum":463820}]
+
+5 passed, 23 failed

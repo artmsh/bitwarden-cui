@@ -27,5 +27,6 @@ test {
     _ = session;
     _ = twofactor;
     _ = trust;
+    _ = @import("qa_regressions.zig");
 }
 

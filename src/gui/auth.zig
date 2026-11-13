@@ -116,6 +116,12 @@ pub const TwoFactor = struct {
 pub const Lock = struct {
     password: [1024:0]u8 = @splat(0),
     err: ErrorText() = .{},
+    /// bumped on every lock: the field is a new widget each time, so it
+    /// takes the keyboard focus again (CUI focuses a field when it is created)
+    epoch: u32 = 0,
+    /// the lock closed the item editor with unsaved changes: say so until
+    /// the next unlock
+    discarded_draft: bool = false,
 
     pub fn clear(self: *Lock) void {
         secure.zero(&self.password);
@@ -350,12 +356,18 @@ pub fn lockScreen(app: *App, ui: x.Ui) void {
     defer centeredEnd(ui);
     brand(ui, "Your vault is locked", app.zf("{s}\n{s}", .{ std.mem.sliceTo(&app.email, 0), hostOf(std.mem.sliceTo(&app.server, 0)) }));
     var submit = false;
+    c.cui_push_id_int(ui, @bitCast(k.epoch));
     if (x.input(ui, "unlock", &k.password, x.o(c.cui_input_opts, .{ .label = "Master password", .password = true, .autofocus = true, .icon = c.CUI_ICON_LOCK })) & c.CUI_SUBMITTED != 0) submit = true;
+    c.cui_pop_id(ui);
     if (app.bench_submit) {
         app.bench_submit = false;
         submit = true;
     }
     if (k.err.get()) |e| x.alert(ui, "Unlock failed", e, c.CUI_TONE_DANGER);
+    if (k.discarded_draft) {
+        x.alert(ui, "Unsaved changes discarded", "The item you were editing had changes that were not saved when the vault locked.", c.CUI_TONE_WARNING);
+        x.mark(ui, "lock.discarded");
+    }
     if (x.button(ui, "Unlock", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_PRIMARY, .full_width = true, .size = c.CUI_SIZE_LG, .loading = unlocking, .disabled = busy and !unlocking }))) submit = true;
     x.row(ui, x.o(c.cui_box, .{ .width = x.fill, .justify = c.CUI_JUSTIFY_CENTER }));
     if (x.button(ui, "Log out", x.o(c.cui_button_opts, .{ .variant = c.CUI_BUTTON_LINK, .disabled = busy }))) app.logout(null);

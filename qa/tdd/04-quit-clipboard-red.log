@@ -1,0 +1,8 @@
+FAIL lock replaced another app's copy: 'tests/quit-clipboard.sh:46: no such file or directory: /Users/art/projects/bitwarden-cui/tmp/quit-clipboard/quit_clipboard'
+FAIL unsaved changes: expected 'after terminate: alive, blocked=1'
+tests/quit-clipboard.sh:50: no such file or directory: /Users/art/projects/bitwarden-cui/tmp/quit-clipboard/quit_clipboard
+FAIL unsaved changes: expected 'after close: visible=1, blocked=1'
+tests/quit-clipboard.sh:50: no such file or directory: /Users/art/projects/bitwarden-cui/tmp/quit-clipboard/quit_clipboard
+FAIL quit without unsaved changes (rc 127)
+
+0 passed, 11 failed

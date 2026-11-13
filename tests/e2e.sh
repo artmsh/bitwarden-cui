@@ -18,8 +18,8 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); print -- "ok   $1" }
 bad() { fail=$((fail+1)); print -- "FAIL $1"; [[ -n ${2:-} ]] && print -- "$2" | head -40 }
 
-bw config server "$BWCUI_TEST_SERVER" >/dev/null
 bw logout >/dev/null 2>&1 || true
+bw config server "$BWCUI_TEST_SERVER" >/dev/null
 export BW_SESSION=$(bw login "$BWCUI_TEST_EMAIL" "$BWCUI_TEST_PASSWORD" --raw)
 
 # --- 1. login + full decrypt vs oracle ---
@@ -100,7 +100,7 @@ bw get item $new >/dev/null 2>&1 && bad "permanent delete" || ok "permanent dele
 BWCUI_PASSWORD=wrong $cui dump-cached >/dev/null 2>&1 && bad "wrong password accepted" || ok "wrong password rejected"
 
 # restore the GitHub fixture for the next run
-jq -c '.' <<<"$before" | $cui edit $gh
+jq -c '.' <<<"$before" | $cui edit $gh --force
 bw logout >/dev/null
 print -- "\n$pass passed, $fail failed"
 (( fail == 0 ))

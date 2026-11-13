@@ -1,0 +1,31 @@
+ok   alternate: first frame into A (0 rows differ)
+ok   alternate: first frame into B (0 rows differ)
+ok   alternate: changed frame into A (0 rows differ)
+ok   alternate: changed frame into B (0 rows differ)
+ok   alternate: changed frame into A (0 rows differ)
+ok   alternate: changed frame into B (0 rows differ)
+ok   texture: A after the texture changed (0 rows differ)
+ok   texture: B, which missed the change (0 rows differ)
+ok   forget: A up to date (0 rows differ)
+ok   forget: A after reallocation (0 rows differ)
+ok   reshape: B up to date (0 rows differ)
+ok   reshape: A narrower, texture changed (0 rows differ)
+ok   reshape: B, which missed the change (0 rows differ)
+ok   reshape: A back at full size (0 rows differ)
+sw_targets: ok
+test
++- run test 56 pass, 1 fail (57 total)
+error: 'qa_regressions.test.R3-04: search folds Latin Extended-B, Greek with dialytika, and NFD to NFC' failed:
+       'Șoseaua Ținutului' -> 'Șoseaua Ținutului' does not contain 'șosea' -> 'șosea'
+       /Users/art/projects/bitwarden-cui/src/qa_regressions.zig:438:17: 0x1031223b7 in check (test)
+                       return error.NoMatch;
+                       ^
+       /Users/art/projects/bitwarden-cui/src/qa_regressions.zig:442:5: 0x10312250f in test.R3-04: search folds Latin Extended-B, Greek with dialytika, and NFD to NFC (test)
+           try Same.check(&b, &q, "Șoseaua Ținutului", "șosea");
+           ^
+failed command: /Users/art/.cache/zig-local/o/8fde39a8e516fea3b37d4e4f64127b1f/test --cache-dir=/Users/art/.cache/zig-local --seed=0xd412ddef --listen=-
+
+Build Summary: 5/7 steps succeeded (1 failed); 56/57 tests passed (1 failed)
+test transitive failure
++- run test 56 pass, 1 fail (57 total)
+

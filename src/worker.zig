@@ -33,6 +33,9 @@ pub const Kind = enum {
     logout,
     /// master password re-prompt: check the password, change nothing
     verify,
+    /// the server ended the session: log in again as the same account,
+    /// keeping the vault, then sync
+    relogin,
 };
 
 /// Inputs of a job. Everything is copied into `arena` (backed by the
@@ -73,6 +76,8 @@ pub const Result = struct {
     wrong_password: bool = false,
     /// the server no longer accepts this device's session: log in again
     session_expired: bool = false,
+    /// update: refused, the item changed elsewhere since the edit began
+    conflict: bool = false,
     /// create: the new item's id
     new_id: [64]u8 = @splat(0),
     new_id_len: usize = 0,
@@ -209,7 +214,7 @@ pub const Worker = struct {
             self.mu.unlock(self.io);
 
             var r: Result = .{ .kind = job.kind };
-            Session.last_error_len = 0;
+            core.api.clearErrorMessage();
             self.run(&job, &r);
             job.deinit();
             secure.scrubStack(scrub_bytes);
@@ -232,6 +237,20 @@ pub const Worker = struct {
         switch (j.kind) {
             .login => {
                 const out = s.login(j.server, j.email, j.password, j.two_factor) catch |e| return fail(r, e);
+                switch (out) {
+                    .ok => {
+                        s.sync() catch |e| return fail(r, e);
+                        r.ok = true;
+                    },
+                    .two_factor => |c| r.challenge = c,
+                    .failed => |m| {
+                        defer s.gpa.free(m);
+                        r.setMessage("{s}", .{m});
+                    },
+                }
+            },
+            .relogin => {
+                const out = s.relogin(j.password, null) catch |e| return fail(r, e);
                 switch (out) {
                     .ok => {
                         s.sync() catch |e| return fail(r, e);
@@ -313,14 +332,14 @@ pub const Worker = struct {
                 r.session_expired = true;
                 r.setMessage("Your session has expired. Log in again.", .{});
             },
-            error.ConnectionRefused, error.NetworkUnreachable, error.HostUnreachable, error.UnknownHostName, error.ConnectionTimedOut, error.ConnectionResetByPeer, error.TemporaryNameServerFailure, error.NameServerFailure => r.setMessage("Cannot reach the server ({t}).", .{e}),
-            error.CertificateNotTrusted => r.setMessage("Secure connection failed: {s}", .{core.trust.lastFailure()}),
-            error.TlsInitializationFailed => r.setMessage("Secure connection failed ({t}).", .{e}),
-            error.UnsupportedEmail => r.setMessage("This email address is not supported.", .{}),
-            error.CannotDecryptUserKey, error.NoUserKey => r.setMessage("The account key could not be decrypted.", .{}),
+            error.Conflict, error.ItemGone => {
+                r.conflict = true;
+                var buf: [512]u8 = undefined;
+                r.setMessage("{s}", .{core.session.describeError(&buf, e)});
+            },
             else => {
-                const detail = Session.lastError();
-                if (detail.len > 0) r.setMessage("{s}", .{detail}) else r.setMessage("Failed: {t}", .{e});
+                var buf: [512]u8 = undefined;
+                r.setMessage("{s}", .{core.session.describeError(&buf, e)});
             },
         }
     }

@@ -1,0 +1,6 @@
+ok   lock leaves another app's copy alone
+ok   unsaved changes: after terminate: alive, blocked=1
+ok   unsaved changes: after close: visible=1, blocked=1
+ok   without unsaved changes Cmd-Q quits
+
+11 passed, 0 failed

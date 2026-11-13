@@ -40,7 +40,7 @@ case_() { # name, s_server args...
   kill $wd 2>/dev/null || true
   local out=$(<$tmp/out)
   if (( rc == 0 )); then bad "$name: login succeeded" "$out"
-  elif [[ $out == *CertificateNotTrusted* && $out == *"not trusted"* ]]; then ok "$name: rejected with macOS's reason ($out)"
+  elif [[ $out == *"Secure connection failed:"*"not trusted"* ]]; then ok "$name: rejected with macOS's reason ($out)"
   else bad "$name: wrong failure (exit $rc)" "$out"; fi
   # the same through the window: the login screen shows macOS's reason
   rm -rf $tmp/gui; mkdir -p $tmp/gui

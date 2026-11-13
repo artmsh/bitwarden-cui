@@ -12,6 +12,11 @@ tmp=$root/tmp/memscan; rm -rf $tmp; mkdir -p $tmp/out
 export BWCUI_HOME=$tmp/bwcui BWCUI_PASSWORD=$BWCUI_TEST_PASSWORD
 (cd $root && zig build && zig build cli -Doptimize=ReleaseSafe)
 $root/zig-out/bin/bwcui login "$BWCUI_TEST_SERVER" "$BWCUI_TEST_EMAIL" >/dev/null
+# a right-to-left password (Hebrew, random digits), shown and then locked away
+rtl_pw="סיסמה$(od -An -N6 -tu8 /dev/urandom | tr -dc 0-9)עברית"
+rtl_id=$(jq -nc --arg p "$rtl_pw" '{type:1,name:"memscan:rtl",login:{username:"rtl",password:$p}}' | $root/zig-out/bin/bwcui create)
+trap 'BWCUI_PASSWORD=$BWCUI_TEST_PASSWORD $root/zig-out/bin/bwcui delete $rtl_id --permanent >/dev/null 2>&1 || true' EXIT
+unset rtl_pw
 unset BWCUI_PASSWORD
 # a clean environment: secretspec exports the password, and a copy in the
 # harness's own environment block would be counted as the app's

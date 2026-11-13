@@ -1,0 +1,14 @@
+# Cyrillic, Greek, Armenian, Hebrew, Thai, Arabic, Devanagari, emoji, Latin Extended-B and combining marks render invisible
+- Severity: major
+- Area: vault list / item view / editor / search field (rendering)
+- Expected: names and values in any common script are readable. The README claims case-insensitive search for Greek, Cyrillic and Armenian, so those scripts at least are expected to display.
+- Actual:
+  - In a vault with no CJK item name (member account `qa-r3-stamp`), an item named `Привет Ελληνικά Բարեւ end` shows as blank space followed by `end` (`qa/shots/r3/nocjk.png`).
+  - In a vault that has a CJK name (QA account), Cyrillic and Greek do appear, but they come from the Hiragino fallback with CJK metrics. They are letter-spaced ("П р и в е т", "Α Σ Ω Ν"), in a lighter weight, and `ά` is missing. Armenian and Hebrew stay blank (`qa/shots/r3/cyr.png`).
+  - The name `r3:scripts ไทย עברית العربية हिन्दी Ελληνικά Ѐ Ǎ 😀` shows only `r3:scripts` and an ellipsis, even though Greek renders elsewhere in that vault (`qa/shots/r3/scripts.png`). Most likely the invisible glyphs still take width until the line overflows. A shorter Hebrew run only leaves a gap: `r3:heb abc עברית xyz` shows `r3:heb abc ⎵ xyz` (`cyr.png`).
+  - Latin Extended-B letters are blank: Romanian `Ș`, `Ț`, Vietnamese `Ơ`, `ờ`, `Ǆ`. "Șoseaua Ținutului" shows as " oseaua  inutului" and "Ơn Trời Việt" as "n Tr i Vi t" (`qa/shots/r3/s-3.png`, `s-4.png`).
+  - Decomposed (NFD) names lose their accents and leave gaps: "Café Résumé" in NFD shows as "Cafe  Re  sume" (`qa/shots/r3/a-note-reprompt.png`, list).
+  - Emoji and Thai typed into Search are invisible in the field.
+- Repro: `python3 qa/scen/r3/setup.py` (Romanian, Vietnamese, Greek, Ǆ and NFD names). `bwcui create` with the names above. Search or select them in the window.
+- Cause: only the embedded fonts plus, when an item name or subtitle contains CJK, Hiragino Sans GB are loaded (`App.needCjk`, `hasCjk`). There is no general system font fallback and no shaping of combining marks.
+- Notes: unreadable item names, and unreadable values (passwords and usernames go through the same renderer), for any user who writes in these scripts. Data is not damaged; display only.

@@ -1,0 +1,148 @@
+FAIL M7: >> appends
+0000000    O   J   r   J   !   E   V   E   9   #  \n                    
+0000013
+FAIL p2: generate --length 0: exit 0, not 1
+FAIL p2: generate --length 4: exit 0, not 1
+FAIL p2: generate --length 129: exit 0, not 1
+FAIL p2: generate --length: exit 0, not 1
+FAIL p2: generate --length abc: not a clean message
+error: InvalidCharacter
+FAIL p2: generate --length 4294967296: not a clean message
+error: Overflow
+FAIL p2: generate --length -5: not a clean message
+error: Overflow
+FAIL p2: generate --passphrase --words 2: exit 0, not 1
+FAIL p2: generate --passphrase --words 21: exit 0, not 1
+FAIL p2: generate --passphrase --words: exit 0, not 1
+FAIL p2: generate --bogus 1: exit 0, not 1
+ok   p2: generate --length 5
+ok   p2: generate --length 128
+ok   p2: --passphrase --words 3
+FAIL p1: empty BWCUI_HOME
+error: BadPathName
+FAIL p1: BWCUI_HOME is a file: not a clean message
+error: NotDir
+FAIL p1: corrupt account.json is not 'not logged in': message lacks 'account.json'
+bwcui: not logged in
+ok   p1: no account (bwcui: not logged in)
+FAIL m9: empty connector error has a reason: not a clean message
+bwcui: connector reported: 
+ok   m9: connector error passed on (bwcui: connector reported: NotAllowedError)
+ok   p1: bad callback is a sentence (bwcui: bad callback: BadCallback)
+FAIL M9: http:// server refused: not a clean message
+bwcui: login failed: Http 
+FAIL M9: the plain-http server received
+CONN POST /identity/accounts/prelogin HTTP/1.1
+host: 127.0.0.1:60127
+user-agent: BitwardenCUI/2026.10.0
+connection: keep-alive
+accept-encoding: gzip, deflate
+content-length: 34
+content-type: application/json
+Bitwarden-Client-Name: desktop
+Bitwarden-Client-Version: 2026.10.0
+Device-Type: 7
+FAIL M9: a server without a scheme is refused: not a clean message
+bwcui: login failed: Network 
+FAIL M5: silent server gives up: exit 124, not 1
+FAIL M5: took 31 s
+FAIL m2: connection refused: not a clean message
+bwcui: login failed: Network 
+FAIL m2: unknown host: not a clean message
+bwcui: login failed: Network 
+FAIL p2: login --method 99: not a clean message
+bwcui: login failed: Network 
+FAIL M8/p1: create <<< {"type":-1,"name":"x"}: exit 134, not 1
+thread 7875534 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x1006533eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x10065c177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x10065f6e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+FAIL M8/p1: create <<< {"type":256,"name":"x"}: exit 134, not 1
+thread 7875581 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x10494b3eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x104954177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x1049576e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+FAIL M8/p1: create <<< {"type":4294967296,"name":"x"}: exit 134, not 1
+thread 7875664 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x104ceb3eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x104cf4177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x104cf76e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+ok   M8/p1: create <<< {"type":7,"name":"x"} (bwcui: create failed: ServerError Data missing)
+FAIL M8/p1: create <<< {"type":1,"name":"x","fields":[{"name":"a","value":"b","type: exit 134, not 1
+thread 7875861 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x100fe73eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x100ff0177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x100ff36e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+FAIL M8/p1: create <<< {"type":1,"name":"x","fields":[{"name":"a","value":"b","type: exit 134, not 1
+thread 7875937 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x104bff3eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x104c08177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x104c0b6e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+FAIL M8/p1: create <<< {"type":1,"name":"x","login":{"uris":[{"uri":"https://x","ma: exit 134, not 1
+thread 7876006 panic: integer does not fit in destination type
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:254:5: 0x10055b3eb in draftFromJson (bwcui)
+    return d;
+    ^
+/private/tmp/claude-501/-Users-art-projects-bitwarden-cui/2bd0728d-e068-4fea-9633-cb36619c6f00/scratchpad/orig/src/cli.zig:193:36: 0x100564177 in main (bwcui)
+        const d = try draftFromJson(da.allocator(), parsed);
+                                   ^
+/opt/homebrew/Cellar/zig/0.17.1/lib/zig/std/start.zig:827:30: 0x1005676e3 in callMain (bwcui)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x199b3be7f in start (/usr/lib/dyld)
+FAIL M8/p1: create <<< : not a clean message
+error: UnexpectedEndOfInput
+FAIL M8/p1: create <<< not json: not a clean message
+error: SyntaxError
+FAIL M8/p1: create <<< {"type":1,"name":"a","name":"b"}: not a clean message
+error: DuplicateField
+ok   M8/p1: create <<< [] (bwcui: create failed: ServerError Server returned HTTP 422)
+FAIL M3: SSH key material
+bw: {"privateKey":"","publicKey":"","keyFingerprint":""}
+FAIL m4: password history
+bw: []
+FAIL M2: partial edit (rc 0)
+want {"name":"cli.sh victim renamed","notes":"keep me","favorite":true,"reprompt":1,"u":"victim","p":"hunter2","t":"JBSWY3DPEHPK3PXP","uris":["https://victim.example"],"f":[{"name":"pin","value":"1234","type":1}],"h":[]}
+got  {"name":"cli.sh victim renamed","notes":null,"favorite":false,"reprompt":0,"u":null,"p":null,"t":null,"uris":[],"f":[],"h":["hunter2","pin: 1234"]}
+
+FAIL M2: null clears
+want {"name":"cli.sh victim renamed","notes":"keep me","favorite":true,"reprompt":1,"u":null,"p":"hunter2","t":"JBSWY3DPEHPK3PXP","uris":["https://victim.example"],"f":[{"name":"pin","value":"1234","type":1}],"h":[]}
+got  {"name":"cli.sh victim renamed","notes":null,"favorite":false,"reprompt":0,"u":null,"p":null,"t":null,"uris":[],"f":[],"h":["hunter2","pin: 1234"]}
+FAIL m5: stale edit refused: exit 0, not 1
+FAIL m5: other client's write lost
+ok   m5: --force overrides

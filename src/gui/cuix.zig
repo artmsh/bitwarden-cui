@@ -121,7 +121,7 @@ pub fn dialog(ui: Ui, title: [*:0]const u8, open: *bool, opts: c.cui_dialog_opts
 /// widget was laid out, so the harness can click it through CUI's own input
 /// path. Unattached (the app), `mark` is a null check.
 pub const Probe = struct {
-    pub const max = 128;
+    pub const max = 512;
     names: [max][64]u8 = undefined,
     lens: [max]u8 = @splat(0),
     rects: [max]c.cui_rect = undefined,
@@ -141,9 +141,13 @@ pub const Probe = struct {
         const i = for (0..self.n) |i| {
             if (std.mem.eql(u8, self.names[i][0..self.lens[i]], nm)) break i;
         } else blk: {
-            if (self.n == max) return;
-            self.n += 1;
-            break :blk self.n - 1;
+            if (self.n < max) {
+                self.n += 1;
+                break :blk self.n - 1;
+            }
+            // full: take the place of a name not laid out in the last frames
+            for (0..self.n) |i| if (self.seen[i] + 2 < self.frame) break :blk i;
+            return;
         };
         @memcpy(self.names[i][0..nm.len], nm);
         self.lens[i] = @intCast(nm.len);

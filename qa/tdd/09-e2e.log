@@ -1,0 +1,7 @@
+ok   bwcui login (logged in as bwcui-pbkdf2@example.mail: 21 items, 2 folders, 1 organizations)
+ok   decrypt matches bw for all 19 items
+ok   trash matches bw (2)
+ok   totp GitHub (478342)
+ok   totp Steam (J6BJP)
+ok   bwcui-created item reads back in bw (with item key)
+bwcui: edit failed: The item was changed elsewhere after this edit was started; reload it and edit again.

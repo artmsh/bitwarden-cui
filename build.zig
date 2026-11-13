@@ -24,6 +24,8 @@ const cui_c_sources = [_][]const u8{
     "src/cui_emoji.c",       "src/render/cui_render_sw.c",
     "src/render/cui_render_gl.c", "src/cui_font_data.c", "src/cui_inflate.c",
     "src/platform/cui_app.c", "src/platform/cui_dialogs.c",
+    // right-to-left text: bidi order and the OpenType shaper (CUI_TEXT_SHAPING)
+    "src/cui_bidi.c",        "src/cui_shape.c",
 };
 
 pub fn build(b: *std.Build) void {
@@ -50,6 +52,7 @@ pub fn build(b: *std.Build) void {
     const cui_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     const cui_flags = [_][]const u8{
         "-std=c99",                "-DGL_SILENCE_DEPRECATION",
+        "-DCUI_TEXT_SHAPING",
         "-ffunction-sections",     "-fdata-sections",
         "-Wno-deprecated-declarations",
         // Zig enables UBSan in Debug; CUI is not UBSan-clean upstream.
@@ -183,7 +186,8 @@ pub fn build(b: *std.Build) void {
     });
     addTrust(test_mod, b, zigstd_mod, sdk_include, sdk_frameworks, sdk_lib);
     test_mod.addImport("tls_fixtures", b.createModule(.{ .root_source_file = b.path("tests/fixtures/tls/fixtures.zig") }));
-    const tests = b.addTest(.{ .root_module = test_mod });
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only the unit tests whose names contain this") orelse &.{};
+    const tests = b.addTest(.{ .root_module = test_mod, .filters = test_filters });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_tests.step);

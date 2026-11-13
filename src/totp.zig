@@ -164,6 +164,13 @@ pub fn remaining(p: *const Params, now: i64) u32 {
     return p.period - @as(u32, @intCast(@mod(now, p.period)));
 }
 
+/// The share of the countdown ring still lit: seconds left of the code's
+/// own period (0..1).
+pub fn ringFraction(left: u32, period: u32) f32 {
+    if (period == 0) return 0;
+    return @as(f32, @floatFromInt(@min(left, period))) / @as(f32, @floatFromInt(period));
+}
+
 const testing = std.testing;
 
 test "RFC 6238 appendix B" {
@@ -208,3 +215,4 @@ test "bare secret, steam, defaults" {
     try testing.expectError(error.InvalidTotp, parse(gpa, "not base32 !"));
     try testing.expectError(error.InvalidTotp, parse(gpa, "otpauth://totp/x?digits=6"));
 }
+

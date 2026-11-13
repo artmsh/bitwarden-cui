@@ -15,7 +15,24 @@ pub const client_version = "2026.10.0";
 pub const device_type = "7";
 
 pub const Error = error{
+    /// some other transport failure
     Network,
+    /// the server address is not https:// (credentials would travel in the clear)
+    InsecureServer,
+    /// nothing arrived from the server for `Http.timeout_ms`
+    Timeout,
+    /// the answer kept trickling in past `Http.deadline_ms`
+    Deadline,
+    /// the answer is larger than `Http.max_response`
+    ResponseTooLarge,
+    ConnectionRefused,
+    UnknownHostName,
+    NetworkUnreachable,
+    HostUnreachable,
+    ConnectionTimedOut,
+    ConnectionResetByPeer,
+    /// the TLS handshake failed (not a certificate rejection)
+    TlsInitializationFailed,
     /// macOS did not trust the server's certificate (trust.lastFailure()).
     CertificateNotTrusted,
     Http,
@@ -64,6 +81,22 @@ pub const Response = struct {
 pub const Http = struct {
     client: HttpClient,
     gpa: std.mem.Allocator,
+    /// Give up on a request when nothing arrives from the server for this
+    /// long (connect, TLS handshake, waiting for and reading the response).
+    /// An inactivity limit: a big sync that keeps arriving is not cut off
+    /// by it, only by `deadline_ms`.
+    timeout_ms: u32 = default_timeout_ms,
+    /// Give up on a request that has not finished after this long, however
+    /// steadily it trickles (0: no deadline).
+    deadline_ms: u32 = default_deadline_ms,
+    /// The largest answer accepted, in bytes.
+    max_response: usize = default_max_response,
+    /// Tests only: allow http:// (to a local fake server).
+    allow_plaintext: bool = false,
+
+    pub const default_timeout_ms = 30_000;
+    pub const default_deadline_ms = 300_000;
+    pub const default_max_response = 256 << 20;
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Http {
         return .{ .client = newClient(gpa, io), .gpa = gpa };
@@ -121,24 +154,168 @@ pub const Http = struct {
             headers_buf[nh] = h;
             nh += 1;
         }
-        trust.clear();
-        const res = self.client.fetch(.{
-            .location = .{ .url = url },
-            .method = method,
-            .payload = body,
-            .keep_alive = true,
-            .headers = .{
-                .authorization = auth,
-                .user_agent = .{ .override = "BitwardenCUI/" ++ client_version },
-                .content_type = if (content_type) |ct| .{ .override = ct } else .default,
+        if (!self.allow_plaintext) try requireHttps(url);
+        var task: FetchTask = .{
+            .client = &self.client,
+            .options = .{
+                .location = .{ .url = url },
+                .method = method,
+                .payload = body,
+                .keep_alive = true,
+                .headers = .{
+                    .authorization = auth,
+                    .user_agent = .{ .override = "BitwardenCUI/" ++ client_version },
+                    .content_type = if (content_type) |ct| .{ .override = ct } else .default,
+                },
+                .extra_headers = headers_buf[0..nh],
+                .response_writer = undefined,
             },
-            .extra_headers = headers_buf[0..nh],
-            .response_writer = &aw.writer,
-        }) catch return if (trust.wasRejected()) error.CertificateNotTrusted else error.Network;
+            .sink = &aw.writer,
+            .last_progress = .init(nowMs(self.client.io)),
+            .max_response = self.max_response,
+        };
+        const res = task.run(self.timeout_ms, self.deadline_ms) catch |e| {
+            if (e == error.Timeout) timed_out_after_ms = self.timeout_ms;
+            if (e == error.Deadline) timed_out_after_ms = self.deadline_ms;
+            trust.adopt(&task.trust);
+            // a connection that timed out or failed may be half-used: drop the pool
+            self.reset();
+            if (trust.wasRejected()) return error.CertificateNotTrusted;
+            return transportError(e);
+        };
         const out = aw.toOwnedSlice() catch return error.OutOfMemory;
         return .{ .status = @intFromEnum(res.status), .body = out };
     }
 };
+
+/// The inactivity limit of the last request that timed out on this thread.
+threadlocal var timed_out_after_ms: u32 = Http.default_timeout_ms;
+
+pub fn lastTimeoutMs() u32 {
+    return timed_out_after_ms;
+}
+
+fn nowMs(io: std.Io) i64 {
+    return std.Io.Clock.awake.now(io).toMilliseconds();
+}
+
+/// One request, run as its own task so a watchdog can cancel it when the
+/// server goes quiet (std's connect has no timeout of its own). Response
+/// bytes pass through `progress`, which records when the last ones came.
+const FetchTask = struct {
+    client: *HttpClient,
+    options: HttpClient.FetchOptions,
+    sink: *std.Io.Writer,
+    last_progress: std.atomic.Value(i64),
+    done: std.atomic.Value(bool) = .init(false),
+    max_response: usize,
+    received: usize = 0,
+    too_large: bool = false,
+    trust: trust.Snapshot = .{},
+    progress_buf: [4096]u8 = undefined,
+    progress: std.Io.Writer = undefined,
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *FetchTask = @alignCast(@fieldParentPtr("progress", w));
+        // what the buffer holds goes first
+        var len: usize = w.end;
+        for (data[0 .. data.len - 1]) |d| len += d.len;
+        len += data[data.len - 1].len * splat;
+        if (self.received + len > self.max_response) {
+            self.too_large = true;
+            return error.WriteFailed;
+        }
+        try self.sink.writeAll(w.buffered());
+        const n = try self.sink.writeSplat(data, splat);
+        @atomicStore(usize, &self.received, self.received + w.end + n, .monotonic);
+        @atomicStore(usize, &w.end, 0, .monotonic);
+        self.last_progress.store(nowMs(self.client.io), .monotonic);
+        return n;
+    }
+
+    /// Body bytes so far, the ones still in the buffer included (the
+    /// watchdog's view: the fetch thread fills the buffer without a call).
+    fn bytesSeen(self: *FetchTask) usize {
+        return @atomicLoad(usize, &self.received, .monotonic) + @atomicLoad(usize, &self.progress.end, .monotonic);
+    }
+
+    fn body(self: *FetchTask) HttpClient.FetchError!HttpClient.FetchResult {
+        defer self.done.store(true, .release);
+        // TLS state and request headers pass through this thread's stack
+        defer secure.scrubStack(64 * 1024);
+        trust.clear();
+        defer secure.zero(&self.progress_buf);
+        var o = self.options;
+        o.response_writer = &self.progress;
+        var r = self.client.fetch(o);
+        if (r) |_| {
+            self.progress.flush() catch |e| {
+                r = e;
+            };
+        } else |_| {}
+        self.trust = trust.snapshot();
+        return r;
+    }
+
+    fn run(self: *FetchTask, timeout_ms: u32, deadline_ms: u32) (HttpClient.FetchError || error{ Timeout, Deadline, ResponseTooLarge })!HttpClient.FetchResult {
+        const io = self.client.io;
+        // set up before the fetch thread starts: the watchdog reads it
+        self.progress = .{ .vtable = &.{ .drain = drain }, .buffer = &self.progress_buf };
+        if (timeout_ms == 0 and deadline_ms == 0) return self.checked(self.body());
+        const start = nowMs(io);
+        var fut = io.concurrent(body, .{self}) catch return self.checked(self.body());
+        var seen: usize = 0;
+        while (!self.done.load(.acquire)) {
+            const now = nowMs(io);
+            const b = self.bytesSeen();
+            if (b != seen) {
+                seen = b;
+                self.last_progress.store(now, .monotonic);
+            }
+            const silent = timeout_ms > 0 and now - self.last_progress.load(.monotonic) > timeout_ms;
+            const late = deadline_ms > 0 and now - start > deadline_ms;
+            if (silent or late) {
+                const r = fut.cancel(io);
+                // finished just before the cancel landed: keep the answer;
+                // otherwise whatever the cancel surfaced as (Canceled,
+                // ReadFailed…), the cause is the silence or the deadline
+                if (r) |ok| return ok else |_| return if (silent) error.Timeout else error.Deadline;
+            }
+            io.sleep(.fromMilliseconds(20), .awake) catch {};
+        }
+        return self.checked(fut.await(io));
+    }
+
+    fn checked(self: *FetchTask, r: HttpClient.FetchError!HttpClient.FetchResult) (HttpClient.FetchError || error{ResponseTooLarge})!HttpClient.FetchResult {
+        if (self.too_large) return error.ResponseTooLarge;
+        return r;
+    }
+};
+
+/// The cause of a failed request, as one of `Error`.
+fn transportError(e: anyerror) Error {
+    const kept = [_][]const u8{ "Timeout", "Deadline", "ResponseTooLarge", "ConnectionRefused", "UnknownHostName", "NetworkUnreachable", "HostUnreachable", "ConnectionTimedOut", "ConnectionResetByPeer", "TlsInitializationFailed", "OutOfMemory" };
+    inline for (kept) |name| if (e == @field(anyerror, name)) return @field(Error, name);
+    if (e == error.NameServerFailure or e == error.TemporaryNameServerFailure) return error.UnknownHostName;
+    if (e == error.NetworkDown) return error.NetworkUnreachable;
+    return error.Network;
+}
+
+/// The server a login names: given, and https. (An empty one used to mean
+/// bitwarden.com: a script with an unset variable would log in there.)
+pub fn requireServer(url_in: []const u8) error{ NoServer, InsecureServer }!void {
+    if (std.mem.trim(u8, url_in, " \t\r\n").len == 0) return error.NoServer;
+    return requireHttps(url_in);
+}
+
+/// Vault traffic carries password-equivalent values (the master password
+/// hash, refresh tokens): only https:// is allowed. "" passes (a saved
+/// account from before `requireServer`: bitwarden.com).
+pub fn requireHttps(url_in: []const u8) error{InsecureServer}!void {
+    const url = std.mem.trim(u8, url_in, " \t\r\n");
+    if (url.len == 0) return;
+    if (!std.ascii.startsWithIgnoreCase(url, "https://")) return error.InsecureServer;
+}
 
 /// Append `s` form-urlencoded (RFC 3986 unreserved kept, space as %20).
 fn formEscape(w: *std.ArrayList(u8), gpa: std.mem.Allocator, s: []const u8) !void {
@@ -169,6 +346,28 @@ const Form = struct {
     }
 };
 
+/// The message of the last refused request on this thread (for the UI).
+threadlocal var err_buf: [512]u8 = @splat(0);
+threadlocal var err_len: usize = 0;
+
+pub fn lastErrorMessage() []const u8 {
+    return err_buf[0..err_len];
+}
+
+pub fn clearErrorMessage() void {
+    err_len = 0;
+}
+
+/// Remember the server's message for a refused request; error.Http.
+pub fn recordRefusal(gpa: std.mem.Allocator, res: *const Response) error{Http} {
+    const m = errorMessage(gpa, res.body, res.status);
+    defer gpa.free(m);
+    const n = @min(m.len, err_buf.len);
+    @memcpy(err_buf[0..n], m[0..n]);
+    err_len = n;
+    return error.Http;
+}
+
 /// Pull a human-readable error message out of an error response.
 pub fn errorMessage(gpa: std.mem.Allocator, body: []const u8, status: u16) []u8 {
     const fallback = std.fmt.allocPrint(gpa, "Server returned HTTP {d}", .{status}) catch return &.{};
@@ -197,7 +396,7 @@ pub fn prelogin(http: *Http, env: *const Env, email: []const u8) !Prelogin {
     defer gpa.free(body);
     var res = try http.send(.POST, url, null, "application/json", body, &.{});
     defer res.deinit(gpa);
-    if (!res.ok()) return error.Http;
+    if (!res.ok()) return recordRefusal(gpa, &res);
     const p = std.json.parseFromSlice(std.json.Value, gpa, res.body, .{}) catch return error.BadResponse;
     defer p.deinit();
     const v = p.value;
@@ -409,11 +608,21 @@ pub fn refresh(http: *Http, env: *const Env, refresh_token: []const u8) !Tokens 
     defer gpa.free(url);
     var res = try http.send(.POST, url, null, "application/x-www-form-urlencoded; charset=utf-8", f.buf.items, &.{});
     defer res.deinit(gpa);
-    if (res.status == 400 or res.status == 401) return error.Unauthorized;
-    if (!res.ok()) return error.Http;
+    // the session is over when the server refuses the grant; any other 400
+    // (a proxy's page, a malformed request) is an error, not a logout
+    if (res.status == 401 or (res.status == 400 and refusedGrant(gpa, res.body))) return error.Unauthorized;
+    if (!res.ok()) return recordRefusal(gpa, &res);
     const p = std.json.parseFromSlice(std.json.Value, gpa, res.body, .{}) catch return error.BadResponse;
     defer p.deinit();
     return parseTokens(gpa, p.value);
+}
+
+/// An OAuth error answer saying the refresh token is no longer valid.
+fn refusedGrant(gpa: std.mem.Allocator, body: []const u8) bool {
+    const p = std.json.parseFromSlice(std.json.Value, gpa, body, .{}) catch return false;
+    defer p.deinit();
+    const e = jsonx.str(p.value, "error") orelse return false;
+    return std.mem.eql(u8, e, "invalid_grant");
 }
 
 /// Ask the server to email a 2FA code.
@@ -429,7 +638,7 @@ pub fn sendEmailCode(http: *Http, env: *const Env, email: []const u8, hash_b64: 
     defer secure.free(gpa, body);
     var res = try http.send(.POST, url, null, "application/json", body, &.{});
     defer res.deinit(gpa);
-    if (!res.ok()) return error.Http;
+    if (!res.ok()) return recordRefusal(gpa, &res);
 }
 
 /// An authenticated call against the API host. `path` starts with '/'.
@@ -486,3 +695,4 @@ test "error message extraction" {
     defer gpa.free(m2);
     try std.testing.expectEqualStrings("Server returned HTTP 502", m2);
 }
+

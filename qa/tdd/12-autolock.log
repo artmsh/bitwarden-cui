@@ -1,0 +1,5 @@
+./zig-out/BitwardenCUI.app: replacing existing signature
+Mac idle before: 1524.2 s
+autolock: unlocked at 0 s, activity at 40134 ms, locked at 100225 ms (60091 ms after the activity)
+autolock: ok
+Mac idle after: 1626.3 s

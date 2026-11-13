@@ -5,3 +5,7 @@ zig-out/
 __pycache__/
 *.pyc
 .DS_Store
+# QA scratch: drivers and logs carry test-account passwords; screenshots are bulky
+/qa/*
+!/qa/reports/
+!/qa/tdd/

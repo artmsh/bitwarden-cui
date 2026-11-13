@@ -1830,7 +1830,7 @@ pub fn fetch(client: *Client, options: FetchOptions) FetchError!FetchResult {
     const response_writer = options.response_writer orelse {
         const reader = response.reader(&.{});
         _ = reader.discardRemaining() catch |err| switch (err) {
-            error.ReadFailed => return response.bodyErr().?,
+            error.ReadFailed => return response.bodyErr() orelse error.ReadFailed, // bitwarden-cui patch
         };
         return .{ .status = response.head.status };
     };
@@ -1848,7 +1848,7 @@ pub fn fetch(client: *Client, options: FetchOptions) FetchError!FetchResult {
     const reader = response.readerDecompressing(&transfer_buffer, &decompress, decompress_buffer);
 
     _ = reader.streamRemaining(response_writer) catch |err| switch (err) {
-        error.ReadFailed => return response.bodyErr().?,
+        error.ReadFailed => return response.bodyErr() orelse error.ReadFailed, // bitwarden-cui patch
         else => |e| return e,
     };
 
