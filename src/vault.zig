@@ -164,6 +164,9 @@ pub const Cipher = struct {
     fido2_json: ?[]const u8 = null,
     edit: bool,
     view_password: bool,
+    /// permissions.delete / .restore; servers without them: as edit
+    can_delete: bool,
+    can_restore: bool,
     org_use_totp: bool,
     password_revision: ?[]const u8,
 
@@ -400,6 +403,8 @@ pub const Vault = struct {
             else => {},
         };
         const deleted = if (jsonx.get(c, "deletedDate")) |d| d == .string else false;
+        const edit = jsonx.boolean(c, "edit") orelse true;
+        const perms = jsonx.object(c, "permissions");
         return .{
             .id = try ea.dupe(u8, jsonx.str(c, "id") orelse ""),
             .organization_id = try dupeOpt(ea, jsonx.str(c, "organizationId")),
@@ -422,7 +427,9 @@ pub const Vault = struct {
             .attachments = atts.items,
             .passkeys = passkeys,
             .fido2_json = fido2_json,
-            .edit = jsonx.boolean(c, "edit") orelse true,
+            .edit = edit,
+            .can_delete = if (perms) |pv| jsonx.boolean(pv, "delete") orelse edit else edit,
+            .can_restore = if (perms) |pv| jsonx.boolean(pv, "restore") orelse edit else edit,
             .view_password = jsonx.boolean(c, "viewPassword") orelse true,
             .org_use_totp = jsonx.boolean(c, "organizationUseTotp") orelse true,
             .password_revision = pw_rev,
@@ -536,7 +543,8 @@ pub const Vault = struct {
         if (c.kind == .login or c.kind == .card or c.kind == .identity or c.kind == .ssh_key) {
             var sub = std.json.ObjectMap.empty;
             for (FieldKind.forType(c.kind)) |fk| {
-                const val = try self.decryptField(a, c, fk);
+                // an organization's "hide passwords": not decrypted, as bw get item
+                const val = if (!c.view_password and fk.info().secret) null else try self.decryptField(a, c, fk);
                 try sub.put(a, fk.info().key, S.opt(val));
             }
             if (c.kind == .login) {
@@ -562,20 +570,21 @@ pub const Vault = struct {
         for (c.custom) |f| {
             var fo = std.json.ObjectMap.empty;
             try fo.put(a, "name", if (f.name) |n| S.s(try self.decryptValue(a, c, n)) else .null);
-            try fo.put(a, "value", if (f.value) |n| S.s(try self.decryptValue(a, c, n)) else .null);
+            const hide = !c.view_password and f.type == .hidden;
+            try fo.put(a, "value", if (f.value != null and !hide) S.s(try self.decryptValue(a, c, f.value.?)) else .null);
             try fo.put(a, "type", .{ .integer = @intFromEnum(f.type) });
             try fo.put(a, "linkedId", if (f.linked_id) |l| .{ .integer = l } else .null);
             try fields.append(.{ .object = fo });
         }
         try o.put(a, "fields", .{ .array = fields });
         var hist = std.json.Array.init(a);
-        for (c.history) |h| {
+        if (c.view_password) for (c.history) |h| {
             var ho = std.json.ObjectMap.empty;
             try ho.put(a, "lastUsedDate", S.s(h.last_used));
             try ho.put(a, "password", S.s(try self.decryptValue(a, c, h.password)));
             try hist.append(.{ .object = ho });
-        }
-        try o.put(a, "passwordHistory", .{ .array = hist });
+        };
+        try o.put(a, "passwordHistory", if (c.view_password) .{ .array = hist } else .null);
         var atts = std.json.Array.init(a);
         for (c.attachments) |at| {
             var ao = std.json.ObjectMap.empty;

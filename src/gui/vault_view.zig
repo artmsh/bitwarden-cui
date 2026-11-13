@@ -608,7 +608,7 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
     }
     const busy = app.busy();
     if (cph.deleted) {
-        if (cph.edit and x.button(ui, "Restore", x.o(c.cui_button_opts, .{ .icon = c.CUI_ICON_UNDO_2, .size = c.CUI_SIZE_SM, .disabled = busy }))) {
+        if (cph.can_restore and x.button(ui, "Restore", x.o(c.cui_button_opts, .{ .icon = c.CUI_ICON_UNDO_2, .size = c.CUI_SIZE_SM, .disabled = busy }))) {
             var j = Job.init(.restore);
             j.id = j.dupe(cph.id);
             _ = app.submit(j);
@@ -616,7 +616,7 @@ fn details(app: *App, ui: x.Ui, v: *Vault) void {
     } else if (cph.edit) {
         if (x.hit(ui, "detail.edit", x.button(ui, "Edit", x.o(c.cui_button_opts, .{ .icon = c.CUI_ICON_PENCIL, .size = c.CUI_SIZE_SM, .disabled = busy, .shortcut = "⌘E" })))) requestSecret(app, cph, .edit);
     }
-    if (cph.edit) {
+    if (cph.can_delete) {
         if (x.hit(ui, "detail.delete", x.iconButton(ui, c.CUI_ICON_TRASH_2, if (cph.deleted) "Delete forever" else "Move to trash", .{ .disabled = busy }))) requestSecret(app, cph, .delete);
     }
     x.end(ui);

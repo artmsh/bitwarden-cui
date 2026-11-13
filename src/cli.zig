@@ -261,6 +261,7 @@ pub fn main(init: std.process.Init) !void {
         try dump(gpa, v, out);
     } else if (std.mem.eql(u8, cmd, "totp")) {
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
+        if (!c.view_password) fail("totp: item {s} is in a collection whose passwords are hidden from you", .{args[2]});
         const seed = (v.decryptField(gpa, c, .totp) catch |e| failed("totp", e)) orelse fail("item has no TOTP", .{});
         defer secure.free(gpa, seed);
         var p = core.totp.parse(gpa, seed) catch |e| failed("totp", e);
@@ -280,6 +281,7 @@ pub fn main(init: std.process.Init) !void {
         var d = try edit.draftFromJson(da.allocator(), draft_json.?);
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
         if (c.deleted) fail("edit: item {s} is in the trash; restore it first", .{args[2]});
+        if (!c.edit) fail("edit: you have read-only access to item {s} in its organization", .{args[2]});
         if (!d.kind_given) {
             // no "type": read the values as the item's own type
             var obj = draft_json.?.object;
@@ -290,15 +292,23 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("bwcui: edit: the JSON changes nothing; the item is left as it is\n", .{});
             return;
         }
+        if (!c.view_password) {
+            // dump gives null for these: fed back, they would clear what the member cannot see
+            for (vault.FieldKind.forType(c.kind)) |fk| if (fk.info().secret and d.has(fk))
+                fail("edit: the passwords of item {s} are hidden from you; the JSON may not set {s}.{s}", .{ args[2], fk.info().obj, fk.info().key });
+            if (d.custom != null) fail("edit: the passwords of item {s} are hidden from you; the JSON may not set fields", .{args[2]});
+        }
         if (force) d.expected_revision = null;
         s.updateCipher(args[2], &d) catch |e| failed("edit failed", e);
     } else if (std.mem.eql(u8, cmd, "delete")) {
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
         if (c.deleted and !permanent) fail("delete: item {s} is already in the trash (--permanent deletes it for good)", .{args[2]});
+        if (!c.can_delete) fail("delete: you have read-only access to item {s} in its organization", .{args[2]});
         s.deleteCipher(args[2], permanent) catch |e| failed("delete failed", e);
     } else if (std.mem.eql(u8, cmd, "restore")) {
         const c = v.findCipher(args[2]) orelse fail("no item {s}", .{args[2]});
         if (!c.deleted) fail("restore: item {s} is not in the trash", .{args[2]});
+        if (!c.can_restore) fail("restore: you have read-only access to item {s} in its organization", .{args[2]});
         s.restoreCipher(args[2]) catch |e| failed("restore failed", e);
     } else if (std.mem.eql(u8, cmd, "folder-create")) {
         s.createFolder(args[2]) catch |e| failed("folder-create failed", e);

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Command-line checks for the findings of qa/reports/000-FINAL-QA-REPORT.md
-# (M*, m*, p*, i*) and of round 2, qa/reports/r2/000-ROUND2-REPORT.md (R2-*).
+# (M*, m*, p*, i*), of round 2, qa/reports/r2/000-ROUND2-REPORT.md (R2-*),
+# and R3-08 of round 3 (needs the member of tests/fixtures/add_member.py).
 #
 # The offline part needs nothing but the binary (local fake servers stand in
 # for unreachable, silent and plain-http servers). The live part runs when the
@@ -279,6 +280,46 @@ for n in "" "   " "$(printf 'a%.0s' {1..1001})"; do
   run $cui folder-create "$n"; clean_fail "m7: folder-create '${n:0:10}…'"
 done
 [[ $($cui sync | grep -o '[0-9]* folders') == $nf ]] && ok "m7: no folder created" || bad "m7: a folder was created"
+
+# R3-08: an org member's permissions, refused by the client in its own words
+# (tests/fixtures/add_member.py: "Read-only" read-only, "Hidden passwords" hidden)
+if [[ -n ${BWCUI_TEST_MEMBER_PASSWORD:-} ]]; then
+  ids=$(python3 -I $root/tests/fixtures/add_member.py "$BWCUI_TEST_SERVER" "$BWCUI_TEST_EMAIL" "$BWCUI_TEST_PASSWORD" \
+        "$BWCUI_TEST_MEMBER_EMAIL" "$BWCUI_TEST_MEMBER_PASSWORD" | tail -1)
+  org=$(jq -r .organizationId <<<$ids); roc=$(jq -r .readOnly <<<$ids); hpc=$(jq -r .hidePasswords <<<$ids)
+  ro=$(mk "$(jq -nc --arg o $org --arg c $roc '{type:1,name:"cli.sh ro",organizationId:$o,collectionIds:[$c],login:{username:"u",password:"ro-pw"}}')")
+  hp=$(mk "$(jq -nc --arg o $org --arg c $hpc '{type:1,name:"cli.sh hide",organizationId:$o,collectionIds:[$c],login:{username:"u",password:"hide-pw",totp:"JBSWY3DPEHPK3PXP"},fields:[{name:"h",value:"hide-field",type:1},{name:"t",value:"plain-field",type:0}]}')")
+  print -r -- '{"login":{"password":"hide-pw2"}}' | $cui edit $hp   # puts hide-pw in the history
+  owner_rev=$($cui dump-cached | jq -r --arg id $ro '.[] | select(.id==$id) | .revisionDate')
+  export BWCUI_HOME=$tmp/member BWCUI_PASSWORD=$BWCUI_TEST_MEMBER_PASSWORD
+  if ! $cui login "$BWCUI_TEST_SERVER" "$BWCUI_TEST_MEMBER_EMAIL" >/dev/null; then bad "R3-08: member login"; else
+    print -r -- '{"name":"cli.sh ro changed"}' > $tmp/ro.json
+    IN=$tmp/ro.json run $cui edit $ro; clean_fail "R3-08: edit of a read-only item" "read-only"
+    run $cui delete $ro; clean_fail "R3-08: delete of a read-only item" "read-only"
+    run $cui delete $ro --permanent; clean_fail "R3-08: permanent delete of a read-only item" "read-only"
+    hide=$($cui dump | jq -c --arg id $hp '.[] | select(.id==$id)')
+    leaked=$(print -r -- $hide | grep -o 'hide-pw2\|hide-pw\|hide-field\|JBSWY3DPEHPK3PXP' | sort -u | tr '\n' ' ')
+    [[ -z $leaked ]] && ok "R3-08: dump hides what the organization hides" || bad "R3-08: dump shows hidden values: $leaked"
+    [[ $(jq -r '.login.username, (.fields[] | select(.name=="t") | .value)' <<<$hide | tr '\n' ' ') == "u plain-field " ]] \
+      && ok "R3-08: dump keeps the visible values" || bad "R3-08: dump lost visible values" "$hide"
+    run $cui totp $hp; clean_fail "R3-08: totp of a hidden-passwords item" "hidden"
+    # dump's nulls fed back to edit would clear the hidden values: refused
+    for j in '{"login":{"password":null}}' '{"login":{"totp":"x"}}' '{"fields":[]}'; do
+      print -r -- $j > $tmp/hp.json; IN=$tmp/hp.json run $cui edit $hp; clean_fail "R3-08: edit $j of a hidden-passwords item" "hidden"
+    done
+    print -r -- '{"name":"cli.sh hide renamed"}' > $tmp/hp.json
+    IN=$tmp/hp.json run $cui edit $hp; [[ $rc == 0 ]] && ok "R3-08: rename of a hidden-passwords item" || bad "R3-08: rename" "$err"
+  fi
+  export BWCUI_HOME=$tmp/live BWCUI_PASSWORD=$BWCUI_TEST_PASSWORD
+  # the owner sees nothing changed but the rename
+  [[ $($cui dump | jq -r --arg id $ro '.[] | select(.id==$id) | .revisionDate') == $owner_rev ]] \
+    && ok "R3-08: the read-only item is untouched" || bad "R3-08: the read-only item changed"
+  after=$($cui dump-cached | jq -c --arg id $hp '.[] | select(.id==$id) | [.name, .login.password, .login.totp, (.fields[] | .value), (.passwordHistory | length)]')
+  [[ $after == '["cli.sh hide renamed","hide-pw2","JBSWY3DPEHPK3PXP","hide-field","plain-field",1]' ]] \
+    && ok "R3-08: the hidden values survive the member's edit" || bad "R3-08: hidden values changed" "$after"
+else
+  print -- "(R3-08 member checks skipped: no BWCUI_TEST_MEMBER_PASSWORD)"
+fi
 
 print -- "\n$pass passed, $fail failed"
 (( fail == 0 ))

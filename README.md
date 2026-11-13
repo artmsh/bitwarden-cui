@@ -10,7 +10,7 @@
 <p align="center"><sub>The test account's GitHub item, drawn by the software renderer in the headless test harness with fixture data (<a href="docs/images/capture.sh">docs/images/capture.sh</a>).</sub></p>
 
 > [!WARNING]
-> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (100 CLI checks, 159 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
+> **Alpha.** An edit bug would change items on the server, so keep a recent export of any vault you open with it. So far it has run only against test accounts on a self-hosted Vaultwarden: unit tests and end-to-end suites pass there (112 CLI checks, 159 checks through the window, a memory scan after lock). It has no CI and has never opened a real vault or talked to bitwarden.com. It leaves alpha after a month as the daily client on a real vault without a damaged item.
 
 ## Features
 
@@ -38,7 +38,7 @@
   - Only `https://` servers are accepted, and a login must name its server (`https://vault.bitwarden.com` for Bitwarden's cloud). A request with no response bytes for 30 seconds, or still unfinished after 5 minutes, is abandoned, as is an answer over 256 MiB.
 - **Generator.** Random passwords, and passphrases from the EFF large wordlist.
 - **Footprint.** The app bundle is 2.0 MB. With a 1019-item vault unlocked, the app used 55–66 MB of memory. On the same Mac, Bitwarden.app 2026.10.4 used 415–425 MB. [COMPARISON.md](COMPARISON.md) has the method and the login-screen and CPU figures.
-- **CLI.** `bwcui` is built from the same core and is used by the end-to-end tests. Its main commands are `login`, `sync`, `dump`, `create`, `edit`, `delete`, `restore`, `totp`, `folder-create`, `generate` and `logout`. `edit <id> < item.json` changes only the keys the JSON gives: JSON `null` clears a value, a part of another item type or a whole part set to `null` is refused, and JSON that changes nothing sends nothing. If the JSON carries a `revisionDate` other than the server's, the edit is refused unless `--force` is given. `edit` refuses items in the trash, `restore` items not in it, and `delete` takes only `--permanent`.
+- **CLI.** `bwcui` is built from the same core and is used by the end-to-end tests. Its main commands are `login`, `sync`, `dump`, `create`, `edit`, `delete`, `restore`, `totp`, `folder-create`, `generate` and `logout`. `edit <id> < item.json` changes only the keys the JSON gives: JSON `null` clears a value, a part of another item type or a whole part set to `null` is refused, and JSON that changes nothing sends nothing. If the JSON carries a `revisionDate` other than the server's, the edit is refused unless `--force` is given. `edit` refuses items in the trash, `restore` items not in it, and `delete` takes only `--permanent`. For an organization member, `edit`, `delete` and `restore` refuse read-only items, and in a collection that hides passwords `dump` shows them as `null` and `edit` may not set them.
 
 ## Scope
 
@@ -84,7 +84,7 @@ SECRETSPEC_REASON="bitwarden-cui E2E" secretspec run --profile default -- tests/
 Each suite checks one thing:
 
 - `tests/e2e.sh` checks the CLI.
-- `tests/cli.sh` checks CLI argument and draft validation, partial edits, edit conflicts, concurrent writes, network errors and `dump` against `bw get item`.
+- `tests/cli.sh` checks CLI argument and draft validation, partial edits, edit conflicts, concurrent writes, network errors, `dump` against `bw get item`, and an organization member's read-only and hidden-password collections (the member from `tests/fixtures/add_member.py`).
 - `tests/gui-e2e.sh` checks reads and edits made through the window.
 - `tests/gui-r3.sh` checks text in other scripts (ink where the text is, per script), search folding, re-prompted notes, hidden passwords in the editor, card brands, items deleted elsewhere while edited, and an expired session.
 - `tests/gui-regress.sh` checks the window with oversized items and long pastes, odd names, custom fields past the 16th, re-prompt on old passwords, Escape and unsaved changes, focus, search, lock, and an edit that races another client.

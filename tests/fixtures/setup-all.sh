@@ -4,6 +4,8 @@
 #                             filled with every item type through the official bw CLI
 #   - $BWCUI_TEST_ARGON_EMAIL Argon2id account with WebAuthn two-step login
 #                             (software credential stored in the keyring via secretspec)
+#   - $BWCUI_TEST_MEMBER_EMAIL member of "CUI Test Org" with a read-only and a
+#                             hidden-passwords collection (when its password is set)
 #
 #   SECRETSPEC_REASON="bitwarden-cui E2E fixtures" secretspec run --profile default -- tests/fixtures/setup-all.sh [--from bulk|webauthn]
 #
@@ -20,6 +22,8 @@ if [[ $from == accounts ]]; then
   print -r -- "$orgjson"
   org=$(jq -r .organizationId <<<"$orgjson"); col=$(jq -r '.collectionIds[0]' <<<"$orgjson")
   $here/populate.sh $org $col
+  [[ -n ${BWCUI_TEST_MEMBER_PASSWORD:-} ]] && py $here/add_member.py "$BWCUI_TEST_SERVER" "$BWCUI_TEST_EMAIL" "$BWCUI_TEST_PASSWORD" \
+    "$BWCUI_TEST_MEMBER_EMAIL" "$BWCUI_TEST_MEMBER_PASSWORD"
   py $here/register.py "$BWCUI_TEST_SERVER" "$BWCUI_TEST_ARGON_EMAIL" "$BWCUI_TEST_ARGON_PASSWORD" argon2id
   from=bulk
 fi
