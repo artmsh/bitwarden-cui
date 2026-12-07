@@ -1,7 +1,7 @@
 <h1 align="center">BitwardenCUI</h1>
 <p align="center">Native macOS client for Bitwarden and Vaultwarden vaults, written in Zig, for the author's own use.</p>
 <p align="center">
-  <b>Stage:</b> alpha · <b>Target:</b> personal · <b>License:</b> no license (all rights reserved)
+  <b>Stage:</b> alpha · <b>Target:</b> personal · <b>License:</b> <a href="LICENSE">Apache-2.0</a>
   <br>
   <a href="#building">Building</a> · <a href="#limitations">Limitations</a> · <a href="COMPARISON.md">Comparison</a> · <a href="SECURITY.md">Security</a>
 </p>
